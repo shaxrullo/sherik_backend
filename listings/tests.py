@@ -12,12 +12,23 @@ from listings.validators import validate_image_file
 from django.core.exceptions import ValidationError
 
 
-def create_test_image(name="test.jpg", size=(100, 100), color=(256, 0, 0), format="PNG"):
+def create_test_image(name="test.png", size=(100, 100), color=(255, 0, 0), format="PNG"):
     file_obj = io.BytesIO()
-    image = Image.new("RGBA", size=size, color=color)
+    image = Image.new("RGB", size=size, color=color)  # RGBA emas RGB
     image.save(file_obj, format)
     file_obj.seek(0)
-    return SimpleUploadedFile(name, file_obj.read(), content_type="image/png")
+    # Format va kengaytmani mos qilish
+    if format.upper() == 'PNG':
+        content_type = 'image/png'
+        if not name.endswith('.png'):
+            name = name.replace('.jpg', '.png').replace('.jpeg', '.png')
+    elif format.upper() in ('JPEG', 'JPG'):
+        content_type = 'image/jpeg'
+        if not name.endswith(('.jpg', '.jpeg')):
+            name = name + '.jpg'
+    else:
+        content_type = 'image/png'
+    return SimpleUploadedFile(name, file_obj.read(), content_type=content_type)
 
 
 class ListingAPITests(TestCase):

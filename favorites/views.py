@@ -84,7 +84,7 @@ class FavoriteRemoveView(APIView):
 
         return Response(
             {'message': "E'lon sevimlilar ro'yxatidan olib tashlandi."},
-            status=status.HTTP_200_OK,
+            status=status.HTTP_204_NO_CONTENT,
         )
 
 

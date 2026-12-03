@@ -163,11 +163,8 @@ class Listing(models.Model):
         return f"{self.title} ({self.get_listing_type_display()}) - {self.city.name}"
 
     def save(self, *args, **kwargs):
-        # Barcha yangi e'lonlar avtomatik ravishda tasdiqlangan (APPROVED) holatda chiqadi
-        if not self.pk:
-            self.moderation_status = self.ModerationStatus.APPROVED
-            if not self.moderated_at:
-                self.moderated_at = timezone.now()
+        # Moderation status serializer orqali belgilangan bo'lsa, uni o'zgartirmang
+        # (pending yoki approved bo'lishi mumkin)
         super().save(*args, **kwargs)
 
 

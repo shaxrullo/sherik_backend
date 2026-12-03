@@ -151,7 +151,8 @@ class ListingPhotoUploadView(generics.CreateAPIView):
     serializer_class = ListingPhotoUploadSerializer
     permission_classes = [permissions.IsAuthenticated]
 
-    def perform_create(self, serializer):
+    def create(self, request, *args, **kwargs):
+        # Permission check oldindan (serializer validation'dan oldin)
         listing_id = self.kwargs.get('listing_id')
         try:
             listing = Listing.objects.get(id=listing_id)
@@ -159,10 +160,18 @@ class ListingPhotoUploadView(generics.CreateAPIView):
             raise NotFound("E'lon topilmadi.")
 
         # Huquqni tekshirish: faqat e'lon egasi rasm yuklashi mumkin
-        if listing.author != self.request.user and not self.request.user.is_staff:
+        if listing.author != request.user and not request.user.is_staff:
             raise PermissionDenied("Siz faqat o'zingizning e'loningizga rasm yuklay olasiz.")
 
+        # Serializer'ga davom etish
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
         serializer.save(listing=listing)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    def perform_create(self, serializer):
+        # Bu metod chaqirilmaydi, chunki create override qilingani
+        pass
 
 
 @extend_schema(
