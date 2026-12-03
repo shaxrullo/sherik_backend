@@ -1,6 +1,7 @@
 from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field
 from .models import Listing, ListingPhoto
+from .validators import validate_image_file, generate_image_filename
 from users.models import City, District, User
 
 
@@ -257,3 +258,13 @@ class ListingPhotoUploadSerializer(serializers.ModelSerializer):
         extra_kwargs = {
             'image': {'error_messages': {'required': "Rasm fayli yuklanishi shart."}}
         }
+
+    def validate_image(self, value):
+        """Rasm fayli validatsiyasi: MIME type, hajm (5MB), uuid fayl nomi."""
+        validate_image_file(value)
+        
+        # UUID fayl nomiga aylantirish
+        if value.name:
+            value.name = generate_image_filename(value)
+        
+        return value

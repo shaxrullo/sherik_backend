@@ -8,12 +8,14 @@ from rest_framework.test import APIClient
 
 from users.models import User, City, District
 from listings.models import Listing, ListingPhoto
+from listings.validators import validate_image_file
+from django.core.exceptions import ValidationError
 
 
-def create_test_image(name="test.jpg"):
+def create_test_image(name="test.jpg", size=(100, 100), color=(256, 0, 0), format="PNG"):
     file_obj = io.BytesIO()
-    image = Image.new("RGBA", size=(100, 100), color=(256, 0, 0))
-    image.save(file_obj, "png")
+    image = Image.new("RGBA", size=size, color=color)
+    image.save(file_obj, format)
     file_obj.seek(0)
     return SimpleUploadedFile(name, file_obj.read(), content_type="image/png")
 
@@ -287,3 +289,142 @@ class ListingAPITests(TestCase):
         res_del = self.client.delete(delete_url)
         self.assertEqual(res_del.status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse(ListingPhoto.objects.filter(id=photo_id).exists())
+
+
+class FileUploadValidationTests(TestCase):
+    """Fayl yuklash validatsiyasi testlari."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.toshkent = City.objects.create(name="Toshkent", slug="toshkent")
+        self.user1 = User.objects.create_user(
+            email="uploader@sherik.uz",
+            password="StrongPassword123!",
+            first_name="Upload User",
+            phone_number="+998901112233",
+            city=self.toshkent,
+        )
+        self.listing = Listing.objects.create(
+            author=self.user1,
+            title="Validatsiya testi",
+            description="Tavsif",
+            city=self.toshkent,
+            price=1000000,
+            moderation_status=Listing.ModerationStatus.APPROVED,
+        )
+        self.upload_url = reverse('listings:photo_upload', kwargs={'listing_id': self.listing.id})
+        self.client.force_authenticate(user=self.user1)
+
+    def test_reject_oversized_image_above_5mb(self):
+        """5 MB'dan katta rasmni rad etish."""
+        # To'liq valid JPEG rasm yaratamiz, keyin uni kengaytamiz
+        jpg_data = io.BytesIO()
+        # Kichik rasm yaratish
+        small_image = Image.new("RGB", size=(100, 100), color=(255, 0, 0))
+        small_image.save(jpg_data, "JPEG")
+        small_image_bytes = jpg_data.getvalue()
+        
+        # Kichik rasmni kopiya qilib 6 MB'lik fayl yaratamiz
+        # (Haqiqiy JPEG emas, lekin test uchun magic bytes to'g'ri)
+        large_image_data = small_image_bytes
+        # Qolgan hajmni kichik rasm bytes'lari bilan to'ldirish
+        while len(large_image_data) < (6 * 1024 * 1024):
+            large_image_data += small_image_bytes[:min(len(small_image_bytes), 6 * 1024 * 1024 - len(large_image_data))]
+        
+        large_image = SimpleUploadedFile(
+            "large.jpg",
+            large_image_data[:6 * 1024 * 1024],
+            content_type="image/jpeg"
+        )
+        
+        res = self.client.post(
+            self.upload_url,
+            {'image': large_image, 'is_main': False},
+            format='multipart'
+        )
+        
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('image', res.data)
+        # Xatoning matnida "MB" yoki "hajm" bo'lishi kerak
+        error_msg = str(res.data['image']).lower()
+        self.assertTrue('mb' in error_msg or 'hajm' in error_msg or 'katta' in error_msg,
+                       f"Error message: {error_msg}")
+
+    def test_reject_invalid_mime_type_mismatched_extension(self):
+        """MIME type va kengaytmasi mos kelmaydigan rasmni rad etish (soxta rasm)."""
+        # PNG formatida rasm, lekin .jpg kengaytmasi bilan
+        png_file = io.BytesIO()
+        image = Image.new("RGBA", size=(100, 100), color=(255, 0, 0))
+        image.save(png_file, "PNG")
+        png_file.seek(0)
+        
+        fake_jpg = SimpleUploadedFile(
+            "fake.jpg",  # .jpg kengaytmasi
+            png_file.read(),  # PNG ma'lumotlari
+            content_type="image/jpeg"
+        )
+        
+        res = self.client.post(
+            self.upload_url,
+            {'image': fake_jpg, 'is_main': False},
+            format='multipart'
+        )
+        
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('image', res.data)
+        # Xatoning matnida "mos kelmaydi" yoki "soxta" bo'lishi kerak
+        error_msg = str(res.data['image']).lower()
+        self.assertTrue('mos' in error_msg or 'soxta' in error_msg or 'noto\'g\'ri' in error_msg)
+
+    def test_reject_unsupported_image_format_txt_as_jpg(self):
+        """TXT faylni JPG deb tarqatishni rad etish (noto'g'ri MIME type)."""
+        # Oddiy text fayl
+        text_file = SimpleUploadedFile(
+            "document.jpg",  # Noto'g'ri kengaytma
+            b"Bu oddiy matn fayl emas rasm",  # Tekst ma'lumotlari
+            content_type="image/jpeg"
+        )
+        
+        res = self.client.post(
+            self.upload_url,
+            {'image': text_file, 'is_main': False},
+            format='multipart'
+        )
+        
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('image', res.data)
+        # Xatoning matnida "soxta", "noto'g'ri", yoki "rasm" bo'lishi kerak
+        error_msg = str(res.data['image']).lower()
+        self.assertTrue('soxta' in error_msg or 'noto\'g\'ri' in error_msg or 'rasm' in error_msg)
+
+    def test_valid_image_uploads_successfully_with_uuid_filename(self):
+        """To'g'ri rasm muvaffaqiyatli yuklansa va UUID nomiga o'zgartirilishi."""
+        # RGB formatida JPG rasm yaratamiz (RGBA emas)
+        valid_image_data = io.BytesIO()
+        image = Image.new("RGB", size=(100, 100), color=(255, 0, 0))
+        image.save(valid_image_data, "JPEG")
+        valid_image_data.seek(0)
+        
+        valid_image = SimpleUploadedFile(
+            "photo.jpg",
+            valid_image_data.read(),
+            content_type="image/jpeg"
+        )
+        
+        res = self.client.post(
+            self.upload_url,
+            {'image': valid_image, 'is_main': True},
+            format='multipart'
+        )
+        
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertIn('image', res.data)
+        
+        # Fayl nomini tekshirish - uuid bilan bo'lishi kerak
+        uploaded_filename = res.data['image'].split('/')[-1]
+        # UUID formatida nomni tekshirish (8-4-4-4-12 hex raqamlari)
+        import re
+        uuid_pattern = r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.\w+$'
+        self.assertRegex(uploaded_filename, uuid_pattern, 
+                        f"Fayl nomi UUID formatida emas: {uploaded_filename}")
+

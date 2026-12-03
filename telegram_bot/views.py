@@ -9,7 +9,10 @@ from django.http import HttpResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
 from django.views import View
+from rest_framework.throttling import BaseThrottle
+from rest_framework.exceptions import Throttled
 from telegram_bot.bot import bot
+from telegram_bot.throttles import TelegramWebhookThrottle, TelegramWebhookSecretTokenValidator
 
 logger = logging.getLogger(__name__)
 
@@ -50,15 +53,35 @@ class TelegramWebhookView(View):
     """
     Render serverida Telegram Bot Webhook so'rovlarini qabul qilish.
     Telegram to'g'ridan-to'g'ri ushbu endpointga xabar va tugma bosilishlarini yuboradi.
+    
+    Rate limiting: 60 so'rov/daqiqa
+    Secret token validatsiyasi: X-Telegram-Bot-Api-Secret-Token header'i tekshiriladi
     """
+    
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.throttle = TelegramWebhookThrottle()
+        self.secret_validator = TelegramWebhookSecretTokenValidator()
+    
     def post(self, request, *args, **kwargs):
-        # Webhook Secret Token tekshiruvi (Telegram yuborgan X-Telegram-Bot-Api-Secret-Token)
-        if TELEGRAM_WEBHOOK_SECRET:
-            token_header = request.headers.get('X-Telegram-Bot-Api-Secret-Token', '')
-            if token_header and token_header != TELEGRAM_WEBHOOK_SECRET:
-                logger.warning("Ruxsat berilmagan webhook so'rovi (secret token mos kelmadi)!")
-                return HttpResponse("Forbidden", status=403)
-
+        # Rate limiting tekshirish
+        try:
+            if not self.throttle.throttle_success(request):
+                self.throttle.throttle_failure(request)
+        except Throttled as exc:
+            logger.warning(f"Telegram webhook rate limit o'tdi: {exc.detail}")
+            return JsonResponse(
+                {"error": f"Rate limit o'tdi. {exc.wait} soniya kuting."},
+                status=429
+            )
+        
+        # Secret token validatsiyasi
+        try:
+            self.secret_validator.validate(request)
+        except PermissionError as e:
+            logger.warning(f"Ruxsat berilmagan webhook so'rovi: {e}")
+            return HttpResponse("Forbidden", status=403)
+        
         try:
             body = request.body.decode('utf-8')
             if not body:

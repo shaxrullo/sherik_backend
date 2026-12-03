@@ -26,3 +26,4 @@ class Migration(migrations.Migration):
     operations = [
         migrations.RunPython(block_non_id441_users, reverse_func),
     ]
+

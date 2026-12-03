@@ -23,3 +23,4 @@ for user in User.objects.all():
         print(f"⛔ Bloklandi: ID {user.id} - {user.email} (tg: {user.telegram_username})")
 
 print(f"Yakunlandi: {count_kept} ta faol (@id_441), {count_blocked} ta foydalanuvchi bloklandi.")
+
