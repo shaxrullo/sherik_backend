@@ -150,9 +150,26 @@ def get_main_menu_keyboard():
 
 
 def is_allowed_user(user):
-    """Faqat @id_441 foydalanuvchisi uchun ruxsat."""
+    """
+    Bot'ga ruxsat berish tekshiruvi.
+    
+    TELEGRAM_TEST_MODE=True bo'lsa:
+        - Faqat TELEGRAM_TEST_ID uchun ruxsat (default: @id_441)
+    
+    TELEGRAM_TEST_MODE=False bo'lsa:
+        - Barcha foydalanuvchilar ruxsatli
+    """
+    # .env'dan o'qish
+    test_mode = os.environ.get('TELEGRAM_TEST_MODE', 'True').lower() == 'true'
+    
+    # Test rejimi o'chirilsa, barcha foydalanuvchi ruxsatli
+    if not test_mode:
+        return True
+    
+    # Test rejimi: faqat test ID'si ruxsatli
+    test_id = os.environ.get('TELEGRAM_TEST_ID', 'id_441').strip().lstrip('@').lower()
     uname = (getattr(user, 'username', '') or '').strip().lstrip('@').lower()
-    return uname == 'id_441'
+    return uname == test_id
 
 
 @bot.message_handler(commands=['start', 'menu'])
