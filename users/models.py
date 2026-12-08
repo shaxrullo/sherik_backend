@@ -306,3 +306,46 @@ class AdminActionLog(models.Model):
 
     def __str__(self):
         return f"{self.user} - {self.action} ({self.created_at.strftime('%Y-%m-%d %H:%M')})"
+
+
+class AdminAction(models.Model):
+    """Admin API orqali bajarilgan boshqaruv amallari tarixi."""
+
+    class ActionType(models.TextChoices):
+        APPROVE = 'approve', "Tasdiqlash"
+        REJECT = 'reject', "Rad etish"
+        DELETE = 'delete', "O'chirish"
+        BLOCK = 'block', "Bloklash"
+        UNBLOCK = 'unblock', "Blokdan chiqarish"
+        VERIFY = 'verify', "Tasdiqlash (belgi)"
+        UNVERIFY = 'unverify', "Tasdiqni bekor qilish"
+        REPORT_STATUS = 'report_status', "Shikoyat holati"
+
+    admin = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name='admin_actions',
+        verbose_name="Admin",
+    )
+    action = models.CharField(
+        max_length=20,
+        choices=ActionType.choices,
+        verbose_name="Amal",
+    )
+    target_type = models.CharField(max_length=30, verbose_name="Obyekt turi")
+    target_id = models.PositiveIntegerField(verbose_name="Obyekt ID")
+    reason = models.TextField(null=True, blank=True, verbose_name="Sabab / Izoh")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="Bajarilgan sana")
+
+    class Meta:
+        verbose_name = "Admin amali"
+        verbose_name_plural = "Admin amallari"
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['created_at'], name='admin_action_created_idx'),
+            models.Index(fields=['admin'], name='admin_action_admin_idx'),
+        ]
+
+    def __str__(self):
+        return f"{self.admin_id} - {self.action} ({self.target_type}#{self.target_id})"

@@ -115,6 +115,7 @@ class ListingMatchCheckView(APIView):
                     id=listing_id,
                     status=Listing.Status.ACTIVE,
                     moderation_status=Listing.ModerationStatus.APPROVED,
+                    deleted_at__isnull=True,
                 )
             )
         except Listing.DoesNotExist:

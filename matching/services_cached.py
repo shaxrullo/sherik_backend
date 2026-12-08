@@ -92,7 +92,8 @@ class CachedMatchingService:
         # Get active, approved listings (excluding user's own listings)
         listings = Listing.objects.filter(
             status=Listing.Status.ACTIVE,
-            moderation_status=Listing.ModerationStatus.APPROVED
+            moderation_status=Listing.ModerationStatus.APPROVED,
+            deleted_at__isnull=True,
         ).exclude(
             author_id=user.id
         ).select_related('author', 'city', 'district')[:100]  # Limit initial query

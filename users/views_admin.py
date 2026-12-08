@@ -1,4 +1,5 @@
 from datetime import timedelta
+from django.db import transaction
 from django.utils import timezone
 from django.db.models import Count, Q
 from rest_framework.views import APIView
@@ -6,7 +7,12 @@ from rest_framework.response import Response
 from rest_framework import permissions, status, serializers
 from drf_spectacular.utils import extend_schema, OpenApiResponse
 
-from users.models import User, City, District
+from users.models import User, City, District, AdminAction
+from users.telegram_notify import (
+    notify_listing_approved,
+    notify_listing_rejected,
+    notify_user_blocked,
+)
 from listings.models import Listing
 from reports.models import Report
 
@@ -26,6 +32,7 @@ class AdminListingSerializer(serializers.ModelSerializer):
             'id',
             'title',
             'price',
+            'currency',
             'listing_type',
             'gender_preference',
             'capacity',
@@ -37,6 +44,7 @@ class AdminListingSerializer(serializers.ModelSerializer):
             'rejection_reason',
             'created_at',
             'updated_at',
+            'deleted_at',
             'author_id',
             'author_name',
             'author_phone',
@@ -92,6 +100,8 @@ class AdminReportSerializer(serializers.ModelSerializer):
     reporter_email = serializers.CharField(source='reporter.email', read_only=True)
     reported_listing_title = serializers.CharField(source='reported_listing.title', read_only=True)
     reported_user_name = serializers.SerializerMethodField()
+    description = serializers.SerializerMethodField()
+    admin_notes = serializers.CharField(source='moderator_notes', read_only=True)
 
     class Meta:
         model = Report
@@ -111,6 +121,9 @@ class AdminReportSerializer(serializers.ModelSerializer):
             'reported_user_name',
         ]
 
+    def get_description(self, obj):
+        return ""
+
     def get_reporter_name(self, obj):
         if not obj.reporter:
             return "Anonim"
@@ -122,6 +135,66 @@ class AdminReportSerializer(serializers.ModelSerializer):
         return f"{obj.reported_user.first_name} {obj.reported_user.last_name or ''}".strip()
 
 
+class AdminActionSerializer(serializers.ModelSerializer):
+    admin_name = serializers.SerializerMethodField()
+    admin_email = serializers.CharField(source='admin.email', read_only=True, allow_null=True)
+    action_display = serializers.CharField(source='get_action_display', read_only=True)
+
+    class Meta:
+        model = AdminAction
+        fields = [
+            'id',
+            'admin',
+            'admin_name',
+            'admin_email',
+            'action',
+            'action_display',
+            'target_type',
+            'target_id',
+            'reason',
+            'created_at',
+        ]
+
+    def get_admin_name(self, obj):
+        if not obj.admin:
+            return "Noma'lum"
+        return f"{obj.admin.first_name} {obj.admin.last_name or ''}".strip() or obj.admin.email
+
+
+# --- HELPERS ---
+
+def record_admin_action(admin_user, action: str, target_type: str, target_id: int, reason: str | None = None):
+    """Har bir admin amalini AdminAction jadvaliga yozadi."""
+    clean_reason = reason.strip() if isinstance(reason, str) else reason
+    if clean_reason == "":
+        clean_reason = None
+    return AdminAction.objects.create(
+        admin=admin_user if getattr(admin_user, 'is_authenticated', False) else None,
+        action=action,
+        target_type=target_type,
+        target_id=target_id,
+        reason=clean_reason,
+    )
+
+def paginate_queryset(qs, request, default_limit=20, max_limit=100):
+    """So'rov parametrlaridan limit/offset ajratib querysetni sahifalaydi."""
+    try:
+        limit = int(request.query_params.get('limit', default_limit))
+    except (TypeError, ValueError):
+        limit = default_limit
+    limit = max(1, min(limit, max_limit))
+
+    try:
+        offset = int(request.query_params.get('offset', 0))
+    except (TypeError, ValueError):
+        offset = 0
+    offset = max(0, offset)
+
+    total = qs.count()
+    items = qs[offset:offset + limit]
+    return total, items
+
+
 # --- VIEWS ---
 
 @extend_schema(tags=['Admin Moderatsiya'], summary="Platforma statistikasi")
@@ -131,25 +204,34 @@ class AdminStatsView(APIView):
     def get(self, request):
         now = timezone.now()
         seven_days_ago = now - timedelta(days=7)
+        not_deleted = Listing.objects.filter(deleted_at__isnull=True)
+
+        listings_by_city = list(
+            not_deleted.values('city__name')
+            .annotate(count=Count('id'))
+            .order_by('-count')
+        )
 
         return Response({
             'total_users': User.objects.count(),
             'verified_users': User.objects.filter(is_verified=True).count(),
             'blocked_users': User.objects.filter(is_active=False).count(),
-            'active_listings': Listing.objects.filter(
+            'active_listings': not_deleted.filter(
                 status=Listing.Status.ACTIVE,
                 moderation_status=Listing.ModerationStatus.APPROVED,
             ).count(),
-            'pending_listings': Listing.objects.filter(
+            'pending_listings': not_deleted.filter(
                 moderation_status=Listing.ModerationStatus.PENDING,
             ).count(),
-            'rejected_listings': Listing.objects.filter(
+            'rejected_listings': not_deleted.filter(
                 moderation_status=Listing.ModerationStatus.REJECTED,
             ).count(),
+            'deleted_listings': Listing.objects.filter(deleted_at__isnull=False).count(),
             'new_reports': Report.objects.filter(status=Report.Status.NEW).count(),
             'in_review_reports': Report.objects.filter(status=Report.Status.IN_REVIEW).count(),
-            'last_7_days_listings': Listing.objects.filter(created_at__gte=seven_days_ago).count(),
+            'last_7_days_listings': not_deleted.filter(created_at__gte=seven_days_ago).count(),
             'last_7_days_users': User.objects.filter(date_joined__gte=seven_days_ago).count(),
+            'listings_by_city': listings_by_city,
         })
 
 
@@ -165,11 +247,17 @@ class AdminListingsView(APIView):
             .order_by('-created_at')
         )
 
-        mod_status = request.query_params.get('moderation_status')
-        if mod_status and mod_status != 'all':
-            qs = qs.filter(moderation_status=mod_status)
+        mod_status = request.query_params.get('moderation_status', '').strip()
+        deleted_param = request.query_params.get('deleted', '').strip().lower()
 
-        search = request.query_params.get('search')
+        if mod_status == 'deleted' or deleted_param == 'true':
+            qs = qs.filter(deleted_at__isnull=False)
+        else:
+            qs = qs.filter(deleted_at__isnull=True)
+            if mod_status and mod_status != 'all':
+                qs = qs.filter(moderation_status=mod_status)
+
+        search = (request.query_params.get('search') or '').strip()
         if search:
             qs = qs.filter(
                 Q(title__icontains=search)
@@ -178,9 +266,12 @@ class AdminListingsView(APIView):
                 | Q(author__phone_number__icontains=search)
             )
 
-        limit = min(int(request.query_params.get('limit', 50)), 100)
-        serializer = AdminListingSerializer(qs[:limit], many=True, context={'request': request})
-        return Response(serializer.data)
+        total, items = paginate_queryset(qs, request)
+        serializer = AdminListingSerializer(items, many=True, context={'request': request})
+        return Response({
+            'count': total,
+            'results': serializer.data,
+        })
 
 
 @extend_schema(tags=['Admin Moderatsiya'], summary="E'lonni tasdiqlash (Approve)")
@@ -189,14 +280,20 @@ class AdminListingApproveView(APIView):
 
     def post(self, request, pk):
         try:
-            listing = Listing.objects.get(pk=pk)
+            listing = Listing.objects.select_related('author').get(pk=pk)
         except Listing.DoesNotExist:
             return Response({'error': "E'lon topilmadi"}, status=status.HTTP_404_NOT_FOUND)
 
-        listing.moderation_status = Listing.ModerationStatus.APPROVED
-        listing.status = Listing.Status.ACTIVE
-        listing.rejection_reason = ''
-        listing.save(update_fields=['moderation_status', 'status', 'rejection_reason', 'updated_at'])
+        if listing.deleted_at is not None:
+            return Response({'error': "O'chirilgan e'lonni tasdiqlab bo'lmaydi"}, status=status.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            listing.moderation_status = Listing.ModerationStatus.APPROVED
+            listing.status = Listing.Status.ACTIVE
+            listing.rejection_reason = ''
+            listing.save(update_fields=['moderation_status', 'status', 'rejection_reason', 'updated_at'])
+            record_admin_action(request.user, AdminAction.ActionType.APPROVE, 'listing', listing.id)
+            notify_listing_approved(listing)
 
         return Response({
             'message': "E'lon muvaffaqiyatli tasdiqlandi",
@@ -210,14 +307,20 @@ class AdminListingRejectView(APIView):
 
     def post(self, request, pk):
         try:
-            listing = Listing.objects.get(pk=pk)
+            listing = Listing.objects.select_related('author').get(pk=pk)
         except Listing.DoesNotExist:
             return Response({'error': "E'lon topilmadi"}, status=status.HTTP_404_NOT_FOUND)
 
+        if listing.deleted_at is not None:
+            return Response({'error': "O'chirilgan e'lonni rad etib bo'lmaydi"}, status=status.HTTP_400_BAD_REQUEST)
+
         reason = request.data.get('reason', '').strip()
-        listing.moderation_status = Listing.ModerationStatus.REJECTED
-        listing.rejection_reason = reason
-        listing.save(update_fields=['moderation_status', 'rejection_reason', 'updated_at'])
+        with transaction.atomic():
+            listing.moderation_status = Listing.ModerationStatus.REJECTED
+            listing.rejection_reason = reason
+            listing.save(update_fields=['moderation_status', 'rejection_reason', 'updated_at'])
+            record_admin_action(request.user, AdminAction.ActionType.REJECT, 'listing', listing.id, reason=reason)
+            notify_listing_rejected(listing, reason)
 
         return Response({
             'message': "E'lon rad etildi",
@@ -225,7 +328,7 @@ class AdminListingRejectView(APIView):
         })
 
 
-@extend_schema(tags=['Admin Moderatsiya'], summary="E'lonni o'chirish (Delete)")
+@extend_schema(tags=['Admin Moderatsiya'], summary="E'lonni soft-delete qilish")
 class AdminListingDeleteView(APIView):
     permission_classes = [permissions.IsAdminUser]
 
@@ -235,8 +338,18 @@ class AdminListingDeleteView(APIView):
         except Listing.DoesNotExist:
             return Response({'error': "E'lon topilmadi"}, status=status.HTTP_404_NOT_FOUND)
 
-        listing.delete()
-        return Response({'message': "E'lon muvaffaqiyatli o'chirildi"})
+        if listing.deleted_at is not None:
+            return Response({'error': "E'lon allaqachon o'chirilgan"}, status=status.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            listing.deleted_at = timezone.now()
+            listing.status = Listing.Status.CLOSED
+            listing.save(update_fields=['deleted_at', 'status', 'updated_at'])
+            record_admin_action(request.user, AdminAction.ActionType.DELETE, 'listing', listing.id)
+        return Response({
+            'message': "E'lon muvaffaqiyatli o'chirildi",
+            'deleted_at': listing.deleted_at,
+        })
 
 
 @extend_schema(tags=['Admin Moderatsiya'], summary="Foydalanuvchilar ro'yxati")
@@ -246,12 +359,12 @@ class AdminUsersView(APIView):
     def get(self, request):
         qs = (
             User.objects.all()
-            .annotate(listings_count=Count('listings'))
+            .annotate(listings_count=Count('listings', filter=Q(listings__deleted_at__isnull=True)))
             .select_related('city')
             .order_by('-date_joined')
         )
 
-        search = request.query_params.get('search')
+        search = (request.query_params.get('search') or '').strip()
         if search:
             qs = qs.filter(
                 Q(first_name__icontains=search)
@@ -268,9 +381,12 @@ class AdminUsersView(APIView):
         if is_active is not None and is_active != '':
             qs = qs.filter(is_active=is_active.lower() == 'true')
 
-        limit = min(int(request.query_params.get('limit', 50)), 100)
-        serializer = AdminUserSerializer(qs[:limit], many=True)
-        return Response(serializer.data)
+        total, items = paginate_queryset(qs, request)
+        serializer = AdminUserSerializer(items, many=True)
+        return Response({
+            'count': total,
+            'results': serializer.data,
+        })
 
 
 @extend_schema(tags=['Admin Moderatsiya'], summary="Foydalanuvchi tasdiqlanganlik holatini o'zgartirish")
@@ -283,8 +399,11 @@ class AdminUserToggleVerifyView(APIView):
         except User.DoesNotExist:
             return Response({'error': "Foydalanuvchi topilmadi"}, status=status.HTTP_404_NOT_FOUND)
 
-        user.is_verified = not user.is_verified
-        user.save(update_fields=['is_verified'])
+        with transaction.atomic():
+            user.is_verified = not user.is_verified
+            user.save(update_fields=['is_verified'])
+            action_type = AdminAction.ActionType.VERIFY if user.is_verified else AdminAction.ActionType.UNVERIFY
+            record_admin_action(request.user, action_type, 'user', user.id)
 
         return Response({
             'message': f"Foydalanuvchi {'tasdiqlandi' if user.is_verified else 'tasdiqlanmagan holatga o‘tkazildi'}",
@@ -305,8 +424,13 @@ class AdminUserToggleBlockView(APIView):
         if user.is_superuser:
             return Response({'error': "Superadminga ta'sir o'tkazib bo'lmaydi"}, status=status.HTTP_400_BAD_REQUEST)
 
-        user.is_active = not user.is_active
-        user.save(update_fields=['is_active'])
+        with transaction.atomic():
+            user.is_active = not user.is_active
+            user.save(update_fields=['is_active'])
+            action_type = AdminAction.ActionType.UNBLOCK if user.is_active else AdminAction.ActionType.BLOCK
+            record_admin_action(request.user, action_type, 'user', user.id)
+            if not user.is_active:
+                notify_user_blocked(user)
 
         return Response({
             'message': f"Foydalanuvchi {'faollashtirildi' if user.is_active else 'bloklandi'}",
@@ -325,13 +449,26 @@ class AdminReportsView(APIView):
             .order_by('-created_at')
         )
 
-        rep_status = request.query_params.get('status')
+        rep_status = (request.query_params.get('status') or '').strip()
         if rep_status and rep_status != 'all':
             qs = qs.filter(status=rep_status)
 
-        limit = min(int(request.query_params.get('limit', 50)), 100)
-        serializer = AdminReportSerializer(qs[:limit], many=True)
-        return Response(serializer.data)
+        search = (request.query_params.get('search') or '').strip()
+        if search:
+            qs = qs.filter(
+                Q(reason__icontains=search)
+                | Q(moderator_notes__icontains=search)
+                | Q(reporter__first_name__icontains=search)
+                | Q(reporter__email__icontains=search)
+                | Q(reported_listing__title__icontains=search)
+            )
+
+        total, items = paginate_queryset(qs, request)
+        serializer = AdminReportSerializer(items, many=True)
+        return Response({
+            'count': total,
+            'results': serializer.data,
+        })
 
 
 @extend_schema(tags=['Admin Moderatsiya'], summary="Shikoyat holatini o'zgartirish")
@@ -348,14 +485,48 @@ class AdminReportUpdateStatusView(APIView):
         if new_status not in [Report.Status.NEW, Report.Status.IN_REVIEW, Report.Status.RESOLVED, Report.Status.DISMISSED]:
             return Response({'error': "Noto'g'ri status"}, status=status.HTTP_400_BAD_REQUEST)
 
-        report.status = new_status
-        if 'admin_notes' in request.data:
-            report.admin_notes = request.data['admin_notes']
-        report.save(update_fields=['status', 'admin_notes'])
+        with transaction.atomic():
+            report.status = new_status
+            if 'admin_notes' in request.data:
+                report.moderator_notes = request.data['admin_notes']
+            report.save(update_fields=['status', 'moderator_notes'])
+            notes = request.data.get('admin_notes') or ''
+            reason_text = f"{new_status}: {notes}" if notes else new_status
+            record_admin_action(request.user, AdminAction.ActionType.REPORT_STATUS, 'report', report.id, reason=reason_text)
 
         return Response({
             'message': "Shikoyat holati yangilandi",
             'report': AdminReportSerializer(report).data,
+        })
+
+
+@extend_schema(tags=['Admin Moderatsiya'], summary="Admin amallari tarixi")
+class AdminActionsView(APIView):
+    permission_classes = [permissions.IsAdminUser]
+
+    def get(self, request):
+        qs = AdminAction.objects.all().select_related('admin').order_by('-created_at')
+
+        admin_param = (request.query_params.get('admin') or '').strip()
+        if admin_param:
+            if admin_param.isdigit():
+                qs = qs.filter(admin_id=int(admin_param))
+            else:
+                qs = qs.filter(
+                    Q(admin__email__icontains=admin_param)
+                    | Q(admin__first_name__icontains=admin_param)
+                    | Q(admin__last_name__icontains=admin_param)
+                )
+
+        action_param = (request.query_params.get('action') or '').strip()
+        if action_param and action_param != 'all':
+            qs = qs.filter(action=action_param)
+
+        total, items = paginate_queryset(qs, request)
+        serializer = AdminActionSerializer(items, many=True)
+        return Response({
+            'count': total,
+            'results': serializer.data,
         })
 
 

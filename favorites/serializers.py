@@ -21,6 +21,7 @@ class FavoriteActionSerializer(serializers.Serializer):
         queryset=Listing.objects.filter(
             status=Listing.Status.ACTIVE,
             moderation_status=Listing.ModerationStatus.APPROVED,
+            deleted_at__isnull=True,
         ),
         source='listing',
         error_messages={'does_not_exist': "Bunday faol e'lon topilmadi."}

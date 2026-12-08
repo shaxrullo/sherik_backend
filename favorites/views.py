@@ -26,7 +26,7 @@ class FavoriteListView(generics.ListAPIView):
         if getattr(self, 'swagger_fake_view', False):
             return Favorite.objects.none()
         return (
-            Favorite.objects.filter(user=self.request.user)
+            Favorite.objects.filter(user=self.request.user, listing__deleted_at__isnull=True)
             .select_related('listing', 'listing__author', 'listing__city', 'listing__district')
             .prefetch_related('listing__photos')
             .order_by('-created_at')
@@ -115,6 +115,7 @@ class FavoriteToggleView(APIView):
                 id=listing_id,
                 status=Listing.Status.ACTIVE,
                 moderation_status=Listing.ModerationStatus.APPROVED,
+                deleted_at__isnull=True,
             )
         except Listing.DoesNotExist:
             raise NotFound("Bunday faol e'lon topilmadi.")

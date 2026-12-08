@@ -32,13 +32,18 @@ def custom_admin_index(request, extra_context=None):
             'blocked_users': User.objects.filter(is_active=False).count(),
             'active_listings': Listing.objects.filter(
                 status=Listing.Status.ACTIVE,
-                moderation_status=Listing.ModerationStatus.APPROVED
+                moderation_status=Listing.ModerationStatus.APPROVED,
+                deleted_at__isnull=True,
             ).count(),
             'pending_listings': Listing.objects.filter(
-                moderation_status=Listing.ModerationStatus.PENDING
+                moderation_status=Listing.ModerationStatus.PENDING,
+                deleted_at__isnull=True,
             ).count(),
             'new_reports': Report.objects.filter(status=Report.Status.NEW).count(),
-            'last_7_days_listings': Listing.objects.filter(created_at__gte=seven_days_ago).count(),
+            'last_7_days_listings': Listing.objects.filter(
+                created_at__gte=seven_days_ago,
+                deleted_at__isnull=True,
+            ).count(),
             'last_7_days_users': User.objects.filter(date_joined__gte=seven_days_ago).count(),
         }
     except Exception as e:

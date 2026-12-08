@@ -57,6 +57,7 @@ class ListingListCreateView(generics.ListCreateAPIView):
                 status=Listing.Status.ACTIVE,
                 moderation_status=Listing.ModerationStatus.APPROVED,
                 author__is_active=True,
+                deleted_at__isnull=True,
             )
             .select_related('author', 'city', 'district')
             .prefetch_related('photos')
@@ -98,6 +99,10 @@ class ListingDetailView(generics.RetrieveUpdateDestroyAPIView):
         obj = super().get_object()
         user = self.request.user
 
+        # Agar e'lon o'chirilgan bo'lsa, faqat admin/staff ko'ra oladi
+        if obj.deleted_at is not None and not (user.is_authenticated and user.is_staff):
+            raise NotFound("E'lon o'chirilgan yoki topilmadi.")
+
         # Agar e'lon approved bo'lmasa, uni faqat egasi yoki xodim (admin/moderator) ko'ra oladi
         is_owner_or_staff = user.is_authenticated and (user == obj.author or user.is_staff)
         if obj.moderation_status != Listing.ModerationStatus.APPROVED and not is_owner_or_staff:
@@ -133,7 +138,7 @@ class MyListingsView(generics.ListAPIView):
         if getattr(self, 'swagger_fake_view', False):
             return Listing.objects.none()
         return (
-            Listing.objects.filter(author=self.request.user)
+            Listing.objects.filter(author=self.request.user, deleted_at__isnull=True)
             .select_related('author', 'city', 'district')
             .prefetch_related('photos')
             .order_by('-created_at')

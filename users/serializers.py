@@ -340,6 +340,7 @@ class PublicUserSerializer(serializers.ModelSerializer):
                 author=instance,
                 status=Listing.Status.ACTIVE,
                 moderation_status=Listing.ModerationStatus.APPROVED,
+                deleted_at__isnull=True,
             )
             .select_related('city', 'district')
             .prefetch_related('photos')
@@ -353,6 +354,7 @@ class PublicUserSerializer(serializers.ModelSerializer):
             author=instance,
             status=Listing.Status.ACTIVE,
             moderation_status=Listing.ModerationStatus.APPROVED,
+            deleted_at__isnull=True,
         ).count()
 
     def to_representation(self, instance):

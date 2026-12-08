@@ -10,6 +10,7 @@ from .views_admin import (
     AdminUserToggleBlockView,
     AdminReportsView,
     AdminReportUpdateStatusView,
+    AdminActionsView,
     AdminSeedCitiesView,
 )
 
@@ -33,6 +34,9 @@ urlpatterns = [
     # Shikoyatlar
     path('reports/', AdminReportsView.as_view(), name='reports'),
     path('reports/<int:pk>/status/', AdminReportUpdateStatusView.as_view(), name='report_update_status'),
+
+    # Admin amallari tarixi
+    path('actions/', AdminActionsView.as_view(), name='actions'),
 
     # Shaharlar seed (bir marta ishlatiladi)
     path('seed-cities/', AdminSeedCitiesView.as_view(), name='seed_cities'),

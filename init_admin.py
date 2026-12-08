@@ -4,20 +4,15 @@ import django
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
 django.setup()
 
-from users.models import User
+from users.services import ensure_default_admin_access
 
-email = os.environ.get('ADMIN_EMAIL', 'admin@sherik.uz')
-password = os.environ.get('ADMIN_PASSWORD', 'SherikAdmin2026!Secure')
-
-user, created = User.objects.get_or_create(email=email, defaults={'first_name': 'Admin'})
-user.is_staff = True
-user.is_superuser = True
-if created or os.environ.get('ADMIN_PASSWORD'):
-    user.set_password(password)
-    user.save()
+user, created, used_env_password = ensure_default_admin_access()
 
 if created:
-    print(f'>>> Superuser {email} muvaffaqiyatli yaratildi!')
+    print(f'>>> Superuser {user.email} muvaffaqiyatli yaratildi!')
+elif used_env_password:
+    print(f'>>> Superuser {user.email} paroli va faolligi yangilandi!')
 else:
-    print(f'>>> Superuser {email} paroli muvaffaqiyatli yangilandi!')
+    print(f'>>> Superuser {user.email} faolligi tekshirildi!')
+
 

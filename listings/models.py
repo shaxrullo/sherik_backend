@@ -116,11 +116,11 @@ class Listing(models.Model):
         verbose_name="E'lon holati",
     )
 
-    # Moderatsiya qismi (Default: Darhol tasdiqlanadi - Approved)
+    # Moderatsiya qismi
     moderation_status = models.CharField(
         max_length=20,
         choices=ModerationStatus.choices,
-        default=ModerationStatus.APPROVED,
+        default=ModerationStatus.PENDING,
         verbose_name="Moderatsiya holati",
     )
     rejection_reason = models.TextField(
@@ -140,6 +140,11 @@ class Listing(models.Model):
         blank=True,
         verbose_name="Moderatsiya qilingan sana",
     )
+    deleted_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name="O'chirilgan sana",
+    )
 
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="Yaratilgan sana")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="Tahrirlangan sana")
@@ -157,14 +162,24 @@ class Listing(models.Model):
             models.Index(fields=['district_id'], name='listings_district_idx'),
             models.Index(fields=['listing_type'], name='listings_type_idx'),
             models.Index(fields=['status', 'moderation_status'], name='listings_status_mod_idx'),
+            models.Index(fields=['deleted_at'], name='listings_deleted_idx'),
         ]
 
     def __str__(self):
         return f"{self.title} ({self.get_listing_type_display()}) - {self.city.name}"
 
     def save(self, *args, **kwargs):
-        # Moderation status serializer orqali belgilangan bo'lsa, uni o'zgartirmang
-        # (pending yoki approved bo'lishi mumkin)
+        if not self.pk:
+            from listings.services import apply_listing_moderation
+            author = getattr(self, 'author', None)
+            if not author and self.author_id:
+                from django.contrib.auth import get_user_model
+                author = get_user_model().objects.filter(pk=self.author_id).first()
+            self.moderation_status, self.moderated_at = apply_listing_moderation(
+                author,
+                self.moderation_status,
+                self.moderated_at,
+            )
         super().save(*args, **kwargs)
 
 

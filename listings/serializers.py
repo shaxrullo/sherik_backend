@@ -240,17 +240,16 @@ class ListingCreateUpdateSerializer(serializers.ModelSerializer):
         return attrs
 
     def create(self, validated_data):
-        from django.utils import timezone
+        from listings.services import apply_listing_moderation
         user = self.context['request'].user
         validated_data['author'] = user
-        
-        # Agar user verified bo'lsa avtomatik approved, aks holda pending
-        if user.is_verified:
-            validated_data['moderation_status'] = Listing.ModerationStatus.APPROVED
-            validated_data['moderated_at'] = timezone.now()
-        else:
-            validated_data['moderation_status'] = Listing.ModerationStatus.PENDING
-        
+        status_val, moderated_at = apply_listing_moderation(
+            user,
+            Listing.ModerationStatus.PENDING,
+            None,
+        )
+        validated_data['moderation_status'] = status_val
+        validated_data['moderated_at'] = moderated_at
         return super().create(validated_data)
 
 

@@ -1,4 +1,5 @@
-from .models import AdminActionLog
+import os
+from .models import AdminActionLog, User
 
 
 def get_client_ip(request):
@@ -31,4 +32,71 @@ def log_admin_action(request_or_user, action: str, target_obj, details: str = ""
         details=details,
         ip_address=ip_address,
     )
+
+
+def ensure_default_admin_access(
+    default_email: str = 'admin@sherik.uz',
+    default_password: str = 'SherikAdmin2026!Secure',
+):
+    """Superuser admin akkaunti faol va kirish huquqiga ega bo'lishini ta'minlaydi."""
+    admin_email = (os.environ.get('ADMIN_EMAIL') or default_email).strip()
+    env_password = os.environ.get('ADMIN_PASSWORD')
+
+    user = User.objects.filter(email__iexact=admin_email).first()
+    created = user is None
+    if created:
+        user = User(email=admin_email, first_name='Admin')
+
+    changed = created
+    for field in ('is_active', 'is_staff', 'is_superuser'):
+        if not getattr(user, field):
+            setattr(user, field, True)
+            changed = True
+
+    if env_password:
+        user.set_password(env_password)
+        changed = True
+    elif created:
+        user.set_password(default_password)
+        changed = True
+
+    if changed:
+        user.save()
+    return user, created, bool(env_password)
+
+
+def apply_closed_test_access_rules():
+    """Yopiq test rejimida faqat @id_441 va superuserlarni faol qoldiradi."""
+    admin_email = (os.environ.get('ADMIN_EMAIL') or 'admin@sherik.uz').strip().lower()
+    kept = 0
+    blocked = 0
+
+    for user in User.objects.all():
+        username = (getattr(user, 'telegram_username', '') or '').strip().lstrip('@').lower()
+        email_lower = (getattr(user, 'email', '') or '').strip().lower()
+        is_owner_tg = username == 'id_441'
+        is_admin = bool(user.is_superuser) or email_lower == admin_email
+
+        if is_owner_tg or is_admin:
+            updated_fields = []
+            if not user.is_active:
+                user.is_active = True
+                updated_fields.append('is_active')
+            if (is_owner_tg or is_admin) and not user.is_staff:
+                user.is_staff = True
+                updated_fields.append('is_staff')
+            if (is_owner_tg or is_admin) and not user.is_superuser:
+                user.is_superuser = True
+                updated_fields.append('is_superuser')
+            if updated_fields:
+                user.save(update_fields=updated_fields)
+            kept += 1
+        else:
+            if user.is_active:
+                user.is_active = False
+                user.save(update_fields=['is_active'])
+            blocked += 1
+
+    return {'kept': kept, 'blocked': blocked}
+
 
