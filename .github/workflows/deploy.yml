@@ -39,15 +39,6 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       
-      - name: Create pytest config
-        run: |
-          cat > pytest.ini << 'EOF'
-          [pytest]
-          DJANGO_SETTINGS_MODULE = config.settings
-          python_files = tests.py test_*.py *_tests.py
-          testpaths = listings favorites reports matching
-          EOF
-      
       - name: Run database migrations
         env:
           DATABASE_URL: postgresql://sherik_user:test_password_12345@localhost:5432/sherik_test
@@ -55,13 +46,20 @@ jobs:
           DEBUG: 'False'
         run: python manage.py migrate --noinput
       
-      - name: Run tests
+      - name: Run Django test suite
+        env:
+          DATABASE_URL: postgresql://sherik_user:test_password_12345@localhost:5432/sherik_test
+          SECRET_KEY: test-secret-key-for-ci
+          DEBUG: 'True'
+        run: python manage.py test
+
+      - name: Run pytest with coverage
         env:
           DATABASE_URL: postgresql://sherik_user:test_password_12345@localhost:5432/sherik_test
           SECRET_KEY: test-secret-key-for-ci
           DEBUG: 'False'
         run: |
-          pytest --cov=. \
+          pytest --cov=listings --cov=favorites --cov=reports --cov=matching \
             --cov-report=term-missing \
             --cov-fail-under=70 \
             -v
@@ -78,10 +76,10 @@ jobs:
       - name: Trigger Render deployment
         run: |
           if [ -n "${{ secrets.RENDER_DEPLOY_HOOK_URL }}" ]; then
-            curl -X POST ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+            curl -fsS -X POST "${{ secrets.RENDER_DEPLOY_HOOK_URL }}"
             echo "Deployment triggered on Render"
           else
-            echo "Warning: RENDER_DEPLOY_HOOK_URL not configured"
+            echo "Warning: RENDER_DEPLOY_HOOK_URL not configured (Render GitHub auto-deploy handles deployment)"
           fi
       
       - name: Notify deployment

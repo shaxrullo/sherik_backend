@@ -48,16 +48,6 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       
-      # Create pytest.ini if it doesn't exist
-      - name: Create pytest config
-        run: |
-          cat > pytest.ini << 'EOF'
-          [pytest]
-          DJANGO_SETTINGS_MODULE = config.settings
-          python_files = tests.py test_*.py *_tests.py
-          testpaths = listings favorites reports matching
-          EOF
-      
       # Run code formatting check (Black)
       - name: Check code formatting with Black
         run: |
@@ -95,6 +85,15 @@ jobs:
         run: |
           python manage.py migrate --noinput
       
+      # Run full Django test suite (including users & telegram_bot)
+      - name: Run Django test suite
+        env:
+          DATABASE_URL: postgresql://sherik_user:test_password_12345@localhost:5432/sherik_test
+          SECRET_KEY: test-secret-key-for-ci
+          DEBUG: 'True'
+        run: |
+          python manage.py test
+
       # Run tests with coverage
       - name: Run tests with pytest
         env:
@@ -103,30 +102,23 @@ jobs:
           DEBUG: 'False'
           DJANGO_SETTINGS_MODULE: config.settings
         run: |
-          pytest --cov=. \
+          pytest --cov=listings --cov=favorites --cov=reports --cov=matching \
             --cov-report=term-missing \
             --cov-report=xml \
             --cov-report=html \
             --cov-fail-under=70 \
             -v \
-            --tb=short 2>&1 | head -100
-      
-      # Upload coverage to Codecov
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v3
-        with:
-          file: ./coverage.xml
-          flags: unittests
-          name: codecov-umbrella
-          fail_ci_if_error: false
+            --tb=short
       
       # Store coverage report
       - name: Upload coverage artifacts
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         if: always()
         with:
           name: coverage-report-py${{ matrix.python-version }}
-          path: htmlcov/
+          path: |
+            htmlcov/
+            coverage.xml
       
       # Comment on PR with test results (optional)
       - name: PR Comment with test summary
