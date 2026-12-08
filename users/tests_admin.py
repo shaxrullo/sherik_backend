@@ -881,6 +881,169 @@ class AdminAccessRecoveryTests(TestCase):
         self.assertEqual(stats['blocked'], 1)
 
 
+class DjangoAdminDashboardTests(TestCase):
+    """Django Admin bosh sahifasi (kontrast, kartalar, 5 talik navbat, grafik, menyu, audit)."""
+
+    def setUp(self):
+        self.city = City.objects.create(name="Toshkent", slug="toshkent-dash")
+        self.superuser = User.objects.create_superuser(
+            email="dash_super@sherik.uz",
+            password="AdminPassword123!",
+            first_name="DashSuper",
+        )
+        self.verified_user = User.objects.create_user(
+            email="verified_dash@example.com",
+            password="StrongPassword123!",
+            first_name="Verified",
+            is_verified=True,
+        )
+        self.plain_user = User.objects.create_user(
+            email="plain_dash@example.com",
+            password="StrongPassword123!",
+            first_name="Plain",
+            is_verified=False,
+        )
+        self.readonly_staff = User.objects.create_user(
+            email="readonly_staff@sherik.uz",
+            password="AdminPassword123!",
+            first_name="ReadOnly",
+            is_staff=True,
+        )
+
+        # 6 ta kutilayotgan e'lon (oxirgi 5 tasi dashboardda ko'rinishi kerak)
+        self.pending_listings = [
+            Listing.objects.create(
+                author=self.plain_user,
+                title=f"Pending e'lon #{idx}",
+                description="Batafsil tavsif",
+                city=self.city,
+                price=100 + idx,
+                moderation_status=Listing.ModerationStatus.PENDING,
+            )
+            for idx in range(1, 7)
+        ]
+        self.active_listing = Listing.objects.create(
+            author=self.verified_user,
+            title="Faol tasdiqlangan e'lon",
+            description="Batafsil tavsif",
+            city=self.city,
+            price=220,
+            status=Listing.Status.ACTIVE,
+            moderation_status=Listing.ModerationStatus.APPROVED,
+        )
+        self.reported_listing = Listing.objects.create(
+            author=self.verified_user,
+            title="Shikoyat qilingan e'lon",
+            description="Batafsil tavsif",
+            city=self.city,
+            price=250,
+            status=Listing.Status.ACTIVE,
+            moderation_status=Listing.ModerationStatus.APPROVED,
+        )
+
+        # 6 ta yangi shikoyat (oxirgi 5 tasi dashboardda ko'rinishi kerak)
+        self.reports = [
+            Report.objects.create(
+                reporter=self.plain_user,
+                reported_listing=self.reported_listing,
+                reason=f"Shikoyat sababi #{idx}",
+                status=Report.Status.NEW,
+            )
+            for idx in range(1, 7)
+        ]
+
+    def test_dashboard_context_css_vars_chart_cards_and_grouped_menu(self):
+        self.client.force_login(self.superuser)
+        admin_url = reverse('admin:index')
+        response = self.client.get(admin_url)
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode('utf-8')
+
+        # 1. CSS variables ishlatilgan, CDN yo'q, lokal Chart.js ulangan
+        self.assertIn('var(--body-fg)', html)
+        self.assertIn('var(--darkened-bg)', html)
+        self.assertIn('var(--border-color)', html)
+        self.assertIn('admin/js/chart.umd.min.js', html)
+        self.assertNotIn('cdn.jsdelivr.net', html)
+
+        # 2 & 5. Foydalanuvchilar kartasida verified/total foizi bor, bloklangan xavf belgisi yo'q
+        self.assertIn("Tasdiqlangan: 2 / 4 (50%)", html)
+        self.assertNotIn("bloklangan", html)
+
+        # 2. Har bir KPI karta linki haqiqiy filtrlangan admin ro'yxatiga o'tadi (xatosiz 200)
+        for card in response.context['kpi_cards']:
+            link_resp = self.client.get(card['url'], follow=True)
+            self.assertEqual(link_resp.status_code, 200)
+            self.assertNotIn('?e=1', link_resp.request['QUERY_STRING'])
+
+        # 3. Har ikki navbat oxirgi 5 ta bilan cheklangan
+        self.assertEqual(len(response.context['pending_items']), 5)
+        self.assertEqual(len(response.context['new_report_items']), 5)
+
+        # 4. 30 kunlik grafik ma'lumotlari mavjud
+        chart_payload = response.context['chart_payload']
+        self.assertEqual(len(chart_payload['labels']), 30)
+        self.assertEqual(len(chart_payload['users']), 30)
+        self.assertEqual(len(chart_payload['listings']), 30)
+        self.assertGreaterEqual(sum(chart_payload['users']), 4)
+        self.assertGreaterEqual(sum(chart_payload['listings']), 8)
+
+        # 6. Menyu guruhlari
+        group_names = [app['name'] for app in response.context['app_list']]
+        self.assertEqual(group_names, ['Moderatsiya', 'Foydalanuvchilar', 'Boshqa'])
+
+    def test_dashboard_quick_actions_delegate_and_write_audit_logs(self):
+        from users.models import AdminActionLog
+
+        self.client.force_login(self.superuser)
+        admin_url = reverse('admin:index')
+
+        target_approve = self.pending_listings[-1]
+        target_reject = self.pending_listings[-2]
+        report_hide = self.reports[-1]
+        report_dismiss = self.reports[-2]
+
+        r1 = self.client.post(admin_url, {'dashboard_action': 'approve_listing', 'target_id': target_approve.id})
+        self.assertEqual(r1.status_code, 302)
+        target_approve.refresh_from_db()
+        self.assertEqual(target_approve.moderation_status, Listing.ModerationStatus.APPROVED)
+
+        r2 = self.client.post(admin_url, {'dashboard_action': 'reject_listing', 'target_id': target_reject.id})
+        self.assertEqual(r2.status_code, 302)
+        target_reject.refresh_from_db()
+        self.assertEqual(target_reject.moderation_status, Listing.ModerationStatus.REJECTED)
+
+        r3 = self.client.post(admin_url, {'dashboard_action': 'approve_report', 'target_id': report_hide.id})
+        self.assertEqual(r3.status_code, 302)
+        report_hide.refresh_from_db()
+        self.reported_listing.refresh_from_db()
+        self.assertEqual(report_hide.status, Report.Status.RESOLVED)
+        self.assertEqual(self.reported_listing.status, Listing.Status.CLOSED)
+
+        r4 = self.client.post(admin_url, {'dashboard_action': 'reject_report', 'target_id': report_dismiss.id})
+        self.assertEqual(r4.status_code, 302)
+        report_dismiss.refresh_from_db()
+        self.assertEqual(report_dismiss.status, Report.Status.DISMISSED)
+
+        actions = set(AdminActionLog.objects.values_list('action', flat=True))
+        self.assertTrue(
+            {'APPROVE_LISTING', 'REJECT_LISTING', 'REPORT_RESOLVE_HIDE_LISTING', 'REPORT_DISMISS'}.issubset(actions)
+        )
+
+    def test_dashboard_quick_actions_enforce_change_permissions(self):
+        self.client.force_login(self.readonly_staff)
+        admin_url = reverse('admin:index')
+
+        res = self.client.post(
+            admin_url,
+            {'dashboard_action': 'approve_listing', 'target_id': self.pending_listings[0].id},
+        )
+        self.assertEqual(res.status_code, 403)
+        self.pending_listings[0].refresh_from_db()
+        self.assertEqual(self.pending_listings[0].moderation_status, Listing.ModerationStatus.PENDING)
+
+
+
 
 
 
