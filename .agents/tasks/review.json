@@ -1,0 +1,13 @@
+{
+  "verdict": "APPROVED",
+  "findings": [
+    {
+      "id": "pytest-config",
+      "title": "users/tests.py excluded from default pytest run",
+      "severity": "medium",
+      "description": "The pytest.ini testpaths list omits users/tests.py, so the 7 new Telegram auth tests will not execute in CI unless the configuration is updated. The tests pass when run explicitly, but the exclusion creates a blind spot in the continuous testing pipeline.",
+      "action": "Update pytest.ini to include users/tests.py in testpaths, or update CI configuration to run all test suites."
+    }
+  ],
+  "reviewDoc": "d:\\backend_sherik\\.agents\\tasks\\security-review.md"
+}
