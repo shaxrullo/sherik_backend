@@ -183,7 +183,7 @@ class TelegramWebhookDeduplicationTests(TestCase):
             }
         }
         with patch('telegram_bot.views.bot.process_new_updates') as mock_process, \
-             patch('telegram_bot.views.close_old_connections') as mock_close:
+             patch('telegram_bot.views._close_connections_if_safe') as mock_close:
             res1 = self.client.post(
                 self.webhook_url,
                 data=json.dumps(update_data),
@@ -201,6 +201,19 @@ class TelegramWebhookDeduplicationTests(TestCase):
         self.assertEqual(res2.status_code, 200)
         self.assertEqual(mock_process.call_count, 1)
         self.assertEqual(mock_close.call_count, 2)
+
+    def test_close_connections_helper_runs_only_outside_atomic_block(self):
+        from telegram_bot import views as tg_views
+
+        with patch('telegram_bot.views.connections.all', return_value=[SimpleNamespace(in_atomic_block=False)]), \
+             patch('telegram_bot.views.close_old_connections') as mock_close:
+            tg_views._close_connections_if_safe()
+        self.assertEqual(mock_close.call_count, 1)
+
+        with patch('telegram_bot.views.connections.all', return_value=[SimpleNamespace(in_atomic_block=True)]), \
+             patch('telegram_bot.views.close_old_connections') as mock_close_atomic:
+            tg_views._close_connections_if_safe()
+        self.assertEqual(mock_close_atomic.call_count, 0)
 
     def test_distinct_update_ids_are_both_processed(self):
         with patch('telegram_bot.views.bot.process_new_updates') as mock_process:

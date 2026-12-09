@@ -6,7 +6,7 @@ import urllib.request
 import telebot
 import os
 from django.core.cache import cache
-from django.db import close_old_connections
+from django.db import close_old_connections, connections
 from django.http import HttpResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
@@ -84,6 +84,13 @@ def _mark_update_seen(update_id) -> bool:
     return _mark_update_seen_in_memory(update_id)
 
 
+def _close_connections_if_safe() -> None:
+    """Faol atomic tranzaksiya (masalan TestCase) bo'lmaganda eski DB ulanishlarini yopadi."""
+    if any(getattr(conn, "in_atomic_block", False) for conn in connections.all(initialized_only=True)):
+        return
+    close_old_connections()
+
+
 @method_decorator(csrf_exempt, name='dispatch')
 class TelegramWebhookView(View):
     """
@@ -143,7 +150,7 @@ class TelegramWebhookView(View):
         except Exception as e:
             logger.error(f"Telegram webhook xatosi: {e}")
         finally:
-            close_old_connections()
+            _close_connections_if_safe()
         return HttpResponse(status=200)
 
     def get(self, request, *args, **kwargs):
