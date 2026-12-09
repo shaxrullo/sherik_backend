@@ -16,6 +16,7 @@ from .serializers import (
 from .permissions import IsAuthorOrReadOnly
 from .pagination import StandardResultsSetPagination
 from .filters import ListingFilter
+from .services import get_public_listings_queryset, get_user_listings_queryset
 
 
 @extend_schema(
@@ -52,16 +53,7 @@ class ListingListCreateView(generics.ListCreateAPIView):
 
     def get_queryset(self):
         # Ommaviy ro'yxatda faqat faol va tasdiqlangan (approved) hamda muallifi bloklanmagan e'lonlar chiqadi
-        return (
-            Listing.objects.filter(
-                status=Listing.Status.ACTIVE,
-                moderation_status=Listing.ModerationStatus.APPROVED,
-                author__is_active=True,
-                deleted_at__isnull=True,
-            )
-            .select_related('author', 'city', 'district')
-            .prefetch_related('photos')
-        )
+        return get_public_listings_queryset()
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -137,12 +129,7 @@ class MyListingsView(generics.ListAPIView):
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False):
             return Listing.objects.none()
-        return (
-            Listing.objects.filter(author=self.request.user, deleted_at__isnull=True)
-            .select_related('author', 'city', 'district')
-            .prefetch_related('photos')
-            .order_by('-created_at')
-        )
+        return get_user_listings_queryset(self.request.user)
 
 
 @extend_schema(

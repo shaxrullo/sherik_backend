@@ -100,3 +100,71 @@ def apply_closed_test_access_rules():
     return {'kept': kept, 'blocked': blocked}
 
 
+def authenticate_or_create_telegram_user(
+    telegram_id,
+    first_name='',
+    last_name='',
+    username='',
+    phone_number='',
+    reset_phone=False,
+):
+    """Telegram foydalanuvchisini topadi, kerak bo'lsa yaratadi va blok holatini tekshiradi."""
+    if not telegram_id:
+        raise ValueError("telegram_id kiritilishi shart.")
+
+    first_name = first_name or 'Foydalanuvchi'
+    last_name = last_name or ''
+    username = username or ''
+    phone_number = phone_number or ''
+
+    if os.environ.get('TELEGRAM_TEST_MODE', 'False').lower() == 'true':
+        test_id = os.environ.get('TELEGRAM_TEST_ID', 'id_441').strip().lstrip('@').lower()
+        clean_user = username.strip().lstrip('@').lower()
+        if clean_user != test_id:
+            raise PermissionError("Kechirasiz, platforma hozirda yopiq test rejimida.")
+
+    email = f"tg_{telegram_id}@sherik.uz"
+    user = User.objects.filter(email=email).first()
+
+    if not user and username:
+        clean_user = username.lstrip('@')
+        user = User.objects.filter(telegram_username__iexact=f"@{clean_user}").first()
+
+    if not user:
+        user = User.objects.create(
+            email=email,
+            first_name=first_name,
+            last_name=last_name,
+            telegram_username=f"@{username.lstrip('@')}" if username else "",
+            phone_number=phone_number,
+            is_active=True,
+        )
+        user.set_unusable_password()
+        user.save()
+        return user
+
+    if not user.is_active:
+        if user.blocked_reason:
+            raise PermissionError(f"Hisobingiz bloklangan: {user.blocked_reason}")
+        user.is_active = True
+        updated = True
+    else:
+        updated = False
+
+    if reset_phone:
+        user.phone_number = ''
+        updated = True
+    elif phone_number and user.phone_number != phone_number:
+        user.phone_number = phone_number
+        updated = True
+
+    if username and not user.telegram_username:
+        user.telegram_username = f"@{username.lstrip('@')}"
+        updated = True
+
+    if updated:
+        user.save()
+
+    return user
+
+

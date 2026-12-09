@@ -4,13 +4,24 @@ Telegram Webhook Tests
 Webhook rate limiting va secret token validatsiyasi testlari.
 """
 
+import io
 import json
 import os
+import re
+import tempfile
 import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from PIL import Image
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from rest_framework.test import APIClient
 import telebot
+
+from listings.models import Listing, ListingPhoto
+from users.models import User, City, District, AdminActionLog
 
 
 class TelegramWebhookSecretTokenTests(TestCase):
@@ -142,3 +153,336 @@ class TelegramWebhookRateLimitTests(TestCase):
         self.assertEqual(res_throttled.status_code, 429)
         # Xatoning matnida "rate" bo'lishi kerak
         self.assertIn('rate', str(res_throttled.content).lower())
+
+
+class TelegramWebhookDeduplicationTests(TestCase):
+    """Webhook takroriy update_id va DB ulanishlarini yopish testlari."""
+
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.webhook_url = reverse('telegram-webhook')
+        self.valid_secret = os.environ.get('TELEGRAM_WEBHOOK_SECRET', 'sherik_secure_bot_token_2026_webhook')
+
+    def test_duplicate_update_id_skipped_and_close_old_connections_called(self):
+        update_data = {
+            'update_id': 987654321,
+            'message': {
+                'message_id': 10,
+                'date': int(time.time()),
+                'chat': {'id': 7001, 'type': 'private'},
+                'from': {'id': 7001, 'is_bot': False, 'first_name': 'Ali'},
+                'text': '/start',
+            }
+        }
+        with patch('telegram_bot.views.bot.process_new_updates') as mock_process, \
+             patch('telegram_bot.views.close_old_connections') as mock_close:
+            res1 = self.client.post(
+                self.webhook_url,
+                data=json.dumps(update_data),
+                content_type='application/json',
+                HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=self.valid_secret,
+            )
+            res2 = self.client.post(
+                self.webhook_url,
+                data=json.dumps(update_data),
+                content_type='application/json',
+                HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=self.valid_secret,
+            )
+
+        self.assertEqual(res1.status_code, 200)
+        self.assertEqual(res2.status_code, 200)
+        self.assertEqual(mock_process.call_count, 1)
+        self.assertEqual(mock_close.call_count, 2)
+
+    def test_distinct_update_ids_are_both_processed(self):
+        with patch('telegram_bot.views.bot.process_new_updates') as mock_process:
+            for uid in (987654322, 987654323):
+                payload = {
+                    'update_id': uid,
+                    'message': {
+                        'message_id': uid,
+                        'date': int(time.time()),
+                        'chat': {'id': 7002, 'type': 'private'},
+                        'from': {'id': 7002, 'is_bot': False, 'first_name': 'Vali'},
+                        'text': '/help',
+                    }
+                }
+                res = self.client.post(
+                    self.webhook_url,
+                    data=json.dumps(payload),
+                    content_type='application/json',
+                    HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=self.valid_secret,
+                )
+                self.assertEqual(res.status_code, 200)
+        self.assertEqual(mock_process.call_count, 2)
+
+
+class TelegramBotORMHandlersTests(TestCase):
+    """Bot handlerlari ORM/serializerlar orqali ishlashini tekshirish."""
+
+    def setUp(self):
+        self.city, _ = City.objects.get_or_create(
+            id=1,
+            defaults={'name': 'Toshkent', 'slug': 'toshkent-bot'},
+        )
+        self.district, _ = District.objects.get_or_create(
+            city=self.city,
+            name='Chilonzor',
+        )
+
+    def tearDown(self):
+        from telegram_bot import bot as tg_bot
+        tg_bot.user_drafts.clear()
+
+    def _make_tg_user(self, uid, first_name='Ali', username='ali_bot'):
+        return SimpleNamespace(id=uid, first_name=first_name, last_name='', username=username)
+
+    def _make_image_bytes(self, fmt='JPEG'):
+        buf = io.BytesIO()
+        Image.new('RGB', (4, 4), color=(10, 120, 200)).save(buf, format=fmt)
+        return buf.getvalue()
+
+    def _make_call(self, tg_user, data, chat_id=None, message_id=99):
+        cid = chat_id or tg_user.id
+        return SimpleNamespace(
+            id='cb_1',
+            from_user=tg_user,
+            data=data,
+            message=SimpleNamespace(chat=SimpleNamespace(id=cid), message_id=message_id),
+        )
+
+    def test_browse_listings_orm_excludes_pending_and_deleted(self):
+        from django.utils import timezone
+        from telegram_bot import bot as tg_bot
+
+        author = User.objects.create_user(
+            email='author_browse@sherik.uz',
+            password='StrongPassword123!',
+            first_name='Muallif',
+            is_verified=True,
+        )
+        unverified_author = User.objects.create_user(
+            email='unverified_browse@sherik.uz',
+            password='StrongPassword123!',
+            first_name='Oddiy',
+            is_verified=False,
+        )
+        Listing.objects.create(
+            author=author,
+            title='Tasdiqlangan Chilonzor kvartira',
+            description='Yaxshi sharoitli xona',
+            listing_type='have_room',
+            city=self.city,
+            district=self.district,
+            price=150,
+            currency='USD',
+            moderation_status=Listing.ModerationStatus.APPROVED,
+        )
+        Listing.objects.create(
+            author=unverified_author,
+            title='Kutilayotgan yashirin xona',
+            description='Pending xona',
+            listing_type='have_room',
+            city=self.city,
+            price=120,
+            moderation_status=Listing.ModerationStatus.PENDING,
+        )
+        Listing.objects.create(
+            author=author,
+            title='Ochirib tashlangan xona',
+            description='Soft deleted',
+            listing_type='have_room',
+            city=self.city,
+            price=130,
+            moderation_status=Listing.ModerationStatus.APPROVED,
+            deleted_at=timezone.now(),
+        )
+
+        tg_user = self._make_tg_user(4001)
+        call = self._make_call(tg_user, 'btn_browse_listings')
+
+        with patch.object(tg_bot.bot, 'send_message', return_value=SimpleNamespace(message_id=10)) as mock_send, \
+             patch.object(tg_bot.bot, 'delete_message'):
+            tg_bot.handle_browse_listings(call)
+
+        texts = [str(c.kwargs.get('text') if 'text' in c.kwargs else c.args[1]) for c in mock_send.call_args_list]
+        joined = "\n".join(texts)
+        self.assertIn('Jami 1 ta', joined)
+        self.assertIn('Tasdiqlangan Chilonzor kvartira', joined)
+        self.assertNotIn('Kutilayotgan yashirin xona', joined)
+        self.assertNotIn('Ochirib tashlangan xona', joined)
+
+    def test_confirm_save_unverified_user_creates_pending_listing_with_photo_and_audit(self):
+        from telegram_bot import bot as tg_bot
+
+        with tempfile.TemporaryDirectory() as tmp_media, override_settings(MEDIA_ROOT=tmp_media):
+            uid = 10101010
+            tg_user = self._make_tg_user(uid, first_name='Sardor', username='sardor_test')
+            tg_bot.user_drafts[uid] = {
+                'telegram_id': uid,
+                'first_name': 'Sardor',
+                'last_name': '',
+                'username': 'sardor_test',
+                'listing_type': 'have_room',
+                'city_id': self.city.id,
+                'city_name': self.city.name,
+                'district_id': self.district.id,
+                'district_name': self.district.name,
+                'address_line': '7-kvartal',
+                'title': 'Botdan Chilonzor 2 xonali',
+                'description': 'Yaxshi sharoitli toza kvartira sherik izlayman',
+                'price': 180,
+                'currency': 'USD',
+                'gender_preference': 'male',
+                'capacity': 1,
+                'total_residents': 3,
+                'rooms_count': 2,
+                'floor': 2,
+                'total_floors': 5,
+                'amenities': ['Wi-Fi'],
+                'near_subway': 'Chilonzor',
+                'selected_metros': ['Chilonzor'],
+                'nearby_universities': ['TATU'],
+                'photo_file_ids': ['tg_file_ok'],
+                'phone_number': '+998901112233',
+            }
+            valid_jpeg = self._make_image_bytes('JPEG')
+            call = self._make_call(tg_user, 'wiz_confirm_save')
+
+            with patch.object(tg_bot.bot, 'send_message', return_value=SimpleNamespace(message_id=20)) as mock_send, \
+                 patch.object(tg_bot.bot, 'delete_message'), \
+                 patch.object(tg_bot.bot, 'get_file', return_value=SimpleNamespace(file_path='photos/img.jpg')), \
+                 patch.object(tg_bot.bot, 'download_file', return_value=valid_jpeg):
+                tg_bot.handle_confirm_save(call)
+
+            listing = Listing.objects.get(title='Botdan Chilonzor 2 xonali')
+            self.assertEqual(listing.moderation_status, Listing.ModerationStatus.PENDING)
+            self.assertIsNone(listing.moderated_at)
+            self.assertEqual(listing.rooms_count, 2)
+            self.assertEqual(listing.floor, 2)
+            self.assertEqual(listing.total_floors, 5)
+            self.assertEqual(ListingPhoto.objects.filter(listing=listing, is_main=True).count(), 1)
+            self.assertTrue(
+                AdminActionLog.objects.filter(target_id=listing.id, action='BOT_CREATE_LISTING').exists()
+            )
+            final_text = mock_send.call_args_list[-1].kwargs['text']
+            self.assertIn('Moderatsiyada', final_text)
+            self.assertIn('1 ta', final_text)
+
+    def test_confirm_save_verified_user_auto_approves_and_reports_photo_error(self):
+        from telegram_bot import bot as tg_bot
+
+        with tempfile.TemporaryDirectory() as tmp_media, override_settings(MEDIA_ROOT=tmp_media):
+            uid = 20202020
+            User.objects.create_user(
+                email=f'tg_{uid}@sherik.uz',
+                password='StrongPassword123!',
+                first_name='VerifiedUser',
+                is_verified=True,
+                is_active=True,
+            )
+            tg_user = self._make_tg_user(uid, first_name='VerifiedUser', username='verif_bot')
+            tg_bot.user_drafts[uid] = {
+                'telegram_id': uid,
+                'first_name': 'VerifiedUser',
+                'last_name': '',
+                'username': 'verif_bot',
+                'listing_type': 'need_room',
+                'city_id': self.city.id,
+                'city_name': self.city.name,
+                'district_id': None,
+                'district_name': '',
+                'address_line': '',
+                'title': 'Tasdiqlangan user e-loni',
+                'description': 'Toshkentdan xona qidiryapman uzoq muddatga',
+                'price': 100,
+                'currency': 'USD',
+                'gender_preference': 'male',
+                'capacity': 1,
+                'total_residents': 2,
+                'amenities': [],
+                'near_subway': '',
+                'selected_metros': [],
+                'nearby_universities': [],
+                'photo_file_ids': ['bad_file', 'good_png'],
+                'phone_number': '+998909998877',
+            }
+            valid_png = self._make_image_bytes('PNG')
+
+            def _fake_get_file(fid):
+                if fid == 'bad_file':
+                    raise RuntimeError('Telegram server xatosi')
+                return SimpleNamespace(file_path='photos/good.png')
+
+            call = self._make_call(tg_user, 'wiz_confirm_save')
+            with patch.object(tg_bot.bot, 'send_message', return_value=SimpleNamespace(message_id=21)) as mock_send, \
+                 patch.object(tg_bot.bot, 'delete_message'), \
+                 patch.object(tg_bot.bot, 'get_file', side_effect=_fake_get_file), \
+                 patch.object(tg_bot.bot, 'download_file', return_value=valid_png):
+                tg_bot.handle_confirm_save(call)
+
+            listing = Listing.objects.get(title='Tasdiqlangan user e-loni')
+            self.assertEqual(listing.moderation_status, Listing.ModerationStatus.APPROVED)
+            self.assertIsNotNone(listing.moderated_at)
+            self.assertEqual(ListingPhoto.objects.filter(listing=listing).count(), 1)
+            self.assertTrue(ListingPhoto.objects.get(listing=listing).is_main)
+
+            final_text = mock_send.call_args_list[-1].kwargs['text']
+            self.assertIn('Faol', final_text)
+            self.assertIn("Ba'zi rasmlar yuklanmadi", final_text)
+            self.assertIn('1-rasm', final_text)
+
+    def test_my_listings_and_soft_delete_via_bot(self):
+        from telegram_bot import bot as tg_bot
+
+        uid = 30303030
+        db_user = User.objects.create_user(
+            email=f'tg_{uid}@sherik.uz',
+            password='StrongPassword123!',
+            first_name='Egasi',
+            is_verified=False,
+            is_active=True,
+        )
+        listing = Listing.objects.create(
+            author=db_user,
+            title='Mening bot elonim',
+            description='Tavsif mening elonim',
+            listing_type='have_room',
+            city=self.city,
+            price=200,
+            currency='USD',
+        )
+        tg_user = self._make_tg_user(uid, first_name='Egasi', username='egasi_bot')
+
+        with patch.object(tg_bot.bot, 'send_message', return_value=SimpleNamespace(message_id=30)) as mock_send, \
+             patch.object(tg_bot.bot, 'delete_message'):
+            tg_bot.handle_my_listings(self._make_call(tg_user, 'btn_my_listings'))
+
+        list_texts = "\n".join(str(c.kwargs.get('text') if 'text' in c.kwargs else c.args[1]) for c in mock_send.call_args_list)
+        self.assertIn('Mening bot elonim', list_texts)
+
+        with patch.object(tg_bot.bot, 'send_message', return_value=SimpleNamespace(message_id=31)) as mock_del_send:
+            tg_bot.handle_del_confirm(self._make_call(tg_user, f'my_del_confirm_{listing.id}'))
+
+        listing.refresh_from_db()
+        self.assertIsNotNone(listing.deleted_at)
+        self.assertEqual(listing.status, Listing.Status.CLOSED)
+        self.assertTrue(
+            AdminActionLog.objects.filter(target_id=listing.id, action='BOT_DELETE_LISTING').exists()
+        )
+        self.assertIn("o'chirildi", mock_del_send.call_args.args[1])
+
+        with patch.object(tg_bot.bot, 'send_message', return_value=SimpleNamespace(message_id=32)) as mock_after, \
+             patch.object(tg_bot.bot, 'delete_message'):
+            tg_bot.handle_my_listings(self._make_call(tg_user, 'btn_my_listings'))
+        after_texts = "\n".join(str(c.kwargs.get('text') if 'text' in c.kwargs else c.args[1]) for c in mock_after.call_args_list)
+        self.assertNotIn('Mening bot elonim', after_texts)
+        self.assertIn('mavjud emas', after_texts)
+
+    def test_bot_module_has_no_requests_calls(self):
+        base_dir = Path(__file__).resolve().parent
+        for fname in ('bot.py', 'views.py'):
+            content = (base_dir / fname).read_text(encoding='utf-8')
+            self.assertNotIn('import requests', content, f"{fname} ichida requests import qolgan")
+            self.assertIsNone(re.search(r'\brequests\.', content), f"{fname} ichida requests.* chaqiruvi qolgan")

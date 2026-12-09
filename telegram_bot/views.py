@@ -2,9 +2,11 @@ import json
 import logging
 import threading
 import time
-import requests
+import urllib.request
 import telebot
 import os
+from django.core.cache import cache
+from django.db import close_old_connections
 from django.http import HttpResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
@@ -37,7 +39,7 @@ def _start_keep_alive():
         while True:
             for url in urls:
                 try:
-                    requests.get(url, timeout=15)
+                    urllib.request.urlopen(url, timeout=15).close()
                 except Exception:
                     pass
             time.sleep(240)  # Har 4 daqiqada ping
@@ -46,6 +48,31 @@ def _start_keep_alive():
     t.start()
 
 _start_keep_alive()
+
+
+_SEEN_UPDATES_FALLBACK = {}
+_SEEN_UPDATES_LOCK = threading.Lock()
+_UPDATE_DEDUP_TTL = 300
+
+
+def _mark_update_seen(update_id) -> bool:
+    """Takroriy update_id ni aniqlaydi; birinchi marta bo'lsa True qaytaradi."""
+    if update_id is None:
+        return True
+    cache_key = f"tg_webhook_update:{update_id}"
+    try:
+        return bool(cache.add(cache_key, 1, timeout=_UPDATE_DEDUP_TTL))
+    except Exception as exc:
+        logger.warning(f"Webhook kesh xatosi (fallback ishlatilmoqda): {exc}")
+        now = time.monotonic()
+        with _SEEN_UPDATES_LOCK:
+            expired = [k for k, exp in _SEEN_UPDATES_FALLBACK.items() if exp <= now]
+            for k in expired:
+                _SEEN_UPDATES_FALLBACK.pop(k, None)
+            if update_id in _SEEN_UPDATES_FALLBACK:
+                return False
+            _SEEN_UPDATES_FALLBACK[update_id] = now + _UPDATE_DEDUP_TTL
+            return True
 
 
 @method_decorator(csrf_exempt, name='dispatch')
@@ -88,6 +115,9 @@ class TelegramWebhookView(View):
                 return HttpResponse(status=200)
             update = telebot.types.Update.de_json(body)
             if update:
+                if not _mark_update_seen(getattr(update, 'update_id', None)):
+                    return HttpResponse(status=200)
+
                 # Agar buyruq kelsa (/start, /restart, /new), eski qadamlarni tozalash
                 if update.message:
                     chat_id = update.message.chat.id
@@ -103,6 +133,8 @@ class TelegramWebhookView(View):
                 bot.process_new_updates([update])
         except Exception as e:
             logger.error(f"Telegram webhook xatosi: {e}")
+        finally:
+            close_old_connections()
         return HttpResponse(status=200)
 
     def get(self, request, *args, **kwargs):

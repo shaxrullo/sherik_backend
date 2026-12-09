@@ -1,4 +1,3 @@
-import os
 from rest_framework import generics, status, permissions
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -7,6 +6,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from drf_spectacular.utils import extend_schema, OpenApiResponse
 
 from .models import User, LifestylePreference, City, District
+from .services import authenticate_or_create_telegram_user
 from .serializers import (
     UserRegistrationSerializer,
     CustomTokenObtainPairSerializer,
@@ -149,63 +149,17 @@ class TelegramAuthView(APIView):
         if not telegram_id:
             return Response({'error': "telegram_id kiritilishi shart."}, status=status.HTTP_400_BAD_REQUEST)
 
-        first_name = request.data.get('first_name', '') or 'Foydalanuvchi'
-        last_name = request.data.get('last_name', '') or ''
-        username = request.data.get('username', '') or ''
-        phone_number = request.data.get('phone_number', '') or ''
-
-        # Yopiq test rejimi faqat TELEGRAM_TEST_MODE=True bo'lgandagina ishlaydi
-        if os.environ.get('TELEGRAM_TEST_MODE', 'False').lower() == 'true':
-            test_id = os.environ.get('TELEGRAM_TEST_ID', 'id_441').strip().lstrip('@').lower()
-            clean_user = username.strip().lstrip('@').lower()
-            if clean_user != test_id:
-                return Response(
-                    {'error': "Kechirasiz, platforma hozirda yopiq test rejimida."},
-                    status=status.HTTP_403_FORBIDDEN
-                )
-
-        email = f"tg_{telegram_id}@sherik.uz"
-        user = User.objects.filter(email=email).first()
-
-        if not user and username:
-            clean_user = username.lstrip('@')
-            user = User.objects.filter(telegram_username__iexact=f"@{clean_user}").first()
-
-        if not user:
-            user = User.objects.create(
-                email=email,
-                first_name=first_name,
-                last_name=last_name,
-                telegram_username=f"@{username.lstrip('@')}" if username else "",
-                phone_number=phone_number,
-                is_active=True,
+        try:
+            user = authenticate_or_create_telegram_user(
+                telegram_id=telegram_id,
+                first_name=request.data.get('first_name', ''),
+                last_name=request.data.get('last_name', ''),
+                username=request.data.get('username', ''),
+                phone_number=request.data.get('phone_number', ''),
+                reset_phone=bool(request.data.get('reset_phone')),
             )
-            user.set_unusable_password()
-            user.save()
-        else:
-            if not user.is_active:
-                if user.blocked_reason:
-                    return Response(
-                        {'error': f"Hisobingiz bloklangan: {user.blocked_reason}"},
-                        status=status.HTTP_403_FORBIDDEN
-                    )
-                user.is_active = True
-                updated = True
-            else:
-                updated = False
-
-            if request.data.get('reset_phone'):
-                user.phone_number = ''
-                updated = True
-            elif phone_number:
-                user.phone_number = phone_number
-                updated = True
-
-            if username and not user.telegram_username:
-                user.telegram_username = f"@{username.lstrip('@')}"
-                updated = True
-            if updated:
-                user.save()
+        except PermissionError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_403_FORBIDDEN)
 
         refresh = RefreshToken.for_user(user)
         return Response({

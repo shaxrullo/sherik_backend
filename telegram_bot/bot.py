@@ -3,11 +3,13 @@ Sherik Topish — Telegram Bot
 Bot: @SheriktopishBot
 """
 import html
-import io
+import json
+import logging
 import os
 import threading
 import time
-import requests
+import urllib.request
+from types import SimpleNamespace
 import telebot
 from telebot import types, apihelper
 
@@ -109,10 +111,159 @@ def _keep_alive_loop():
     while True:
         for url in [MINI_APP_URL, f"{API_BASE_URL}/listings/"]:
             try:
-                requests.get(url, timeout=15)
+                urllib.request.urlopen(url, timeout=15).close()
             except Exception:
                 pass
-        time.sleep(300) # 5 daqiqa
+        time.sleep(300)  # 5 daqiqa
+
+
+def _ensure_django():
+    """Standalone ishga tushganda ham Django ORM va sozlamalari tayyor bo'lishini ta'minlaydi."""
+    import django
+    from django.apps import apps
+
+    if not apps.ready:
+        os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+        django.setup()
+
+
+def _get_backend_origin() -> str:
+    if "/api/" in API_BASE_URL:
+        return API_BASE_URL.split("/api/", 1)[0].rstrip("/")
+    return API_BASE_URL.rstrip("/")
+
+
+def _build_bot_request_context(user=None):
+    _ensure_django()
+    from django.contrib.auth.models import AnonymousUser
+
+    origin = _get_backend_origin()
+    return SimpleNamespace(
+        user=user if user is not None else AnonymousUser(),
+        build_absolute_uri=lambda uri: (
+            str(uri)
+            if str(uri).startswith(("http://", "https://"))
+            else f"{origin}/{str(uri).lstrip('/')}"
+        ),
+    )
+
+
+def _get_or_create_bot_user(tg_user, phone_number="", reset_phone=False):
+    _ensure_django()
+    from users.services import authenticate_or_create_telegram_user
+
+    return authenticate_or_create_telegram_user(
+        telegram_id=getattr(tg_user, "id", None),
+        first_name=getattr(tg_user, "first_name", "") or "",
+        last_name=getattr(tg_user, "last_name", "") or "",
+        username=getattr(tg_user, "username", "") or "",
+        phone_number=phone_number or "",
+        reset_phone=reset_phone,
+    )
+
+
+def _format_validation_error(detail) -> str:
+    if isinstance(detail, dict):
+        parts = []
+        for field, errs in detail.items():
+            msg = _format_validation_error(errs)
+            parts.append(msg if field == "non_field_errors" else f"{field}: {msg}")
+        return "; ".join(parts)
+    if isinstance(detail, list):
+        return "; ".join(_format_validation_error(item) for item in detail)
+    return str(detail)
+
+
+def _detect_image_meta(raw_bytes: bytes, file_path: str = ""):
+    header = raw_bytes[:12] if raw_bytes else b""
+    if header.startswith(b"\xff\xd8\xff"):
+        return ".jpg", "image/jpeg"
+    if header.startswith(b"\x89PNG"):
+        return ".png", "image/png"
+    if header.startswith(b"GIF87a") or header.startswith(b"GIF89a"):
+        return ".gif", "image/gif"
+    if header.startswith(b"RIFF") and len(header) >= 12 and header[8:12] == b"WEBP":
+        return ".webp", "image/webp"
+
+    ext = os.path.splitext(file_path or "")[1].lower()
+    if ext in (".jpg", ".jpeg", ".png", ".gif", ".webp"):
+        mime = "image/jpeg" if ext in (".jpg", ".jpeg") else f"image/{ext.lstrip('.')}"
+        return ext, mime
+    return ".jpg", "image/jpeg"
+
+
+def _save_bot_listing_photo(listing, photo_id: str, is_main: bool, idx: int):
+    _ensure_django()
+    from django.core.files.uploadedfile import SimpleUploadedFile
+    from listings.serializers import ListingPhotoUploadSerializer
+
+    file_info = bot.get_file(photo_id)
+    downloaded_bytes = bot.download_file(file_info.file_path)
+    ext, mime = _detect_image_meta(downloaded_bytes, getattr(file_info, "file_path", ""))
+    uploaded_file = SimpleUploadedFile(f"tg_photo_{idx}{ext}", downloaded_bytes, content_type=mime)
+
+    photo_serializer = ListingPhotoUploadSerializer(data={"image": uploaded_file, "is_main": is_main})
+    photo_serializer.is_valid(raise_exception=True)
+    return photo_serializer.save(listing=listing)
+
+
+def _serialize_listings_for_bot(listings, viewer=None):
+    _ensure_django()
+    from listings.serializers import ListingListSerializer
+
+    req_ctx = _build_bot_request_context(viewer)
+    serialized = ListingListSerializer(listings, many=True, context={"request": req_ctx}).data
+    for item, obj in zip(serialized, listings):
+        item["address_line"] = getattr(obj, "address_line", "") or ""
+    return serialized
+
+
+def _send_public_listing_cards(chat_id, items, default_city=None, default_district=None):
+    gender_map = {"male": "👨 Faqat erkaklar", "female": "👩 Faqat ayollar", "any": "🤝 Farqi yo'q"}
+    for item in items:
+        type_icon = "🏠 Xonam bor" if item.get("listing_type") == "have_room" else "🔍 Xona kerak"
+        gender_str = gender_map.get(item.get("gender_preference"), "Farqi yo'q")
+        city = item.get("city_name") or default_city or "O'zbekiston"
+        district = item.get("district_name") or default_district
+        addr = item.get("address_line")
+        loc_parts = [city]
+        if district:
+            loc_parts.append(district)
+        if addr:
+            loc_parts.append(addr)
+        loc_str = html.escape(" • ".join(loc_parts))
+
+        price_str = format_price_display(item.get("price", 0), item.get("currency", "USD"))
+        metro_str = f"\n🚇 <b>Metro:</b> {html.escape(str(item.get('near_subway')))}" if item.get("near_subway") else ""
+        unis_list = item.get("nearby_universities") or []
+        unis_str = f"\n🎓 <b>OTM:</b> {html.escape(', '.join(str(u) for u in unis_list[:3]))}" if unis_list else ""
+        amenities_list = item.get("amenities") or []
+        amenities_text = f"\n🛋 <b>Jihozlar:</b> {html.escape(', '.join(str(a) for a in amenities_list[:4]))}" if amenities_list else ""
+        title = html.escape(str(item.get("title") or ""))
+
+        card = (
+            f"<b>{title}</b>\n\n"
+            f"📌 <b>Turi:</b> {type_icon}\n"
+            f"📍 <b>Joylashuv:</b> {loc_str}\n"
+            f"💰 <b>Narxi:</b> {price_str}\n"
+            f"👥 <b>Kimga:</b> {gender_str}{metro_str}{unis_str}{amenities_text}\n\n"
+            f"<i>ID: #{item.get('id')}</i>"
+        )
+
+        item_markup = types.InlineKeyboardMarkup()
+        item_markup.add(types.InlineKeyboardButton(
+            text="📱 Ilovada ko'rish",
+            web_app=types.WebAppInfo(url=f"{MINI_APP_URL}/listings/{item.get('id')}")
+        ))
+
+        main_photo = item.get("main_photo")
+        if main_photo:
+            try:
+                bot.send_photo(chat_id, photo=main_photo, caption=card, reply_markup=item_markup)
+            except Exception:
+                bot.send_message(chat_id, card, reply_markup=item_markup)
+        else:
+            bot.send_message(chat_id, card, reply_markup=item_markup)
 
 
 @bot.middleware_handler(update_types=['callback_query'])
@@ -312,110 +463,67 @@ POPULAR_UNIVERSITIES = CITY_UNIVERSITIES[1]
 
 # ==================== E'LONLARNI KO'RISH ====================
 
+def _get_update_chat_id(update):
+    msg = getattr(update, "message", None)
+    if msg is not None:
+        return msg.chat.id
+    return update.chat.id
+
+
 @bot.callback_query_handler(func=lambda call: call.data == "btn_browse_listings")
 @bot.message_handler(commands=['listings'])
 def handle_browse_listings(update):
     user = update.from_user
-    chat_id = update.message.chat.id if isinstance(update, types.CallbackQuery) else update.chat.id
+    chat_id = _get_update_chat_id(update)
     if not is_allowed_user(user):
         bot.send_message(chat_id, "⛔ Kirish cheklangan! Bot hozirda yopiq test rejimida.")
         return
 
     wait_msg = bot.send_message(chat_id, "🔍 E'lonlar yuklanmoqda...")
     try:
-        resp = requests.get(f"{API_BASE_URL}/listings/", timeout=15)
-        if resp.status_code == 200:
-            data = resp.json()
-            results = data.get("results", [])
-            total = data.get("count", 0)
+        _ensure_django()
+        from listings.services import get_public_listings_queryset
 
-            if not results:
-                markup = types.InlineKeyboardMarkup(row_width=1)
-                markup.add(
-                    types.InlineKeyboardButton("📍 Tuman bo'yicha filter", callback_data="browse_filter_city"),
-                    types.InlineKeyboardButton("📋 Birinchi bo'lib e'lon joylash", callback_data="btn_new_listing"),
-                    types.InlineKeyboardButton("🏠 Asosiy menyu", callback_data="btn_back_to_menu")
-                )
-                bot.edit_message_text(
-                    chat_id=chat_id,
-                    message_id=wait_msg.message_id,
-                    text="📭 Hozircha e'lonlar mavjud emas.\nBirinchi bo'lib e'lon joylang!",
-                    reply_markup=markup
-                )
-                return
+        qs = get_public_listings_queryset()
+        total = qs.count()
+        listings = list(qs[:5])
 
-            bot.delete_message(chat_id, wait_msg.message_id)
-
-            bot.send_message(chat_id, f"📋 <b>Jami {total} ta e'lon mavjud. Eng so'nggilari:</b>")
-
-            for item in results[:5]:
-                type_icon = "🏠 Xonam bor" if item.get("listing_type") == "have_room" else "🔍 Xona kerak"
-                gender_map = {"male": "👨 Faqat erkaklar", "female": "👩 Faqat ayollar", "any": "🤝 Farqi yo'q"}
-                gender_str = gender_map.get(item.get("gender_preference"), "Farqi yo'q")
-                city = item.get("city_name") or "O'zbekiston"
-                district = item.get("district_name")
-                addr = item.get("address_line")
-                loc_parts = [city]
-                if district:
-                    loc_parts.append(district)
-                if addr:
-                    loc_parts.append(addr)
-                loc_str = " • ".join(loc_parts)
-
-                price_str = format_price_display(item.get("price", 0), item.get("currency", "USD"))
-                metro_str = f"\n🚇 <b>Metro:</b> {item.get('near_subway')}" if item.get('near_subway') else ""
-                unis_list = item.get("nearby_universities", [])
-                unis_str = f"\n🎓 <b>OTM:</b> {', '.join(unis_list[:3])}" if unis_list else ""
-                amenities_list = item.get("amenities", [])
-                amenities_text = f"\n🛋 <b>Jihozlar:</b> {', '.join(amenities_list[:4])}" if amenities_list else ""
-
-                card = (
-                    f"<b>{item.get('title')}</b>\n\n"
-                    f"📌 <b>Turi:</b> {type_icon}\n"
-                    f"📍 <b>Joylashuv:</b> {loc_str}\n"
-                    f"💰 <b>Narxi:</b> {price_str}\n"
-                    f"👥 <b>Kimga:</b> {gender_str}{metro_str}{unis_str}{amenities_text}\n\n"
-                    f"<i>ID: #{item.get('id')}</i>"
-                )
-
-                item_markup = types.InlineKeyboardMarkup()
-                item_markup.add(types.InlineKeyboardButton(
-                    text="📱 Ilovada ko'rish",
-                    web_app=types.WebAppInfo(url=f"{MINI_APP_URL}/listings/{item.get('id')}")
-                ))
-
-                main_photo = item.get("main_photo")
-                if main_photo:
-                    try:
-                        bot.send_photo(chat_id, photo=main_photo, caption=card, reply_markup=item_markup)
-                    except Exception:
-                        bot.send_message(chat_id, card, reply_markup=item_markup)
-                else:
-                    bot.send_message(chat_id, card, reply_markup=item_markup)
-
-            # Tugatish tugmasi
-            end_markup = types.InlineKeyboardMarkup(row_width=2)
-            end_markup.add(
+        if not listings:
+            markup = types.InlineKeyboardMarkup(row_width=1)
+            markup.add(
                 types.InlineKeyboardButton("📍 Tuman bo'yicha filter", callback_data="browse_filter_city"),
-                types.InlineKeyboardButton("📋 E'lon joylash", callback_data="btn_new_listing")
-            )
-            end_markup.add(
-                types.InlineKeyboardButton("📱 Ilovada ko'proq ko'rish", web_app=types.WebAppInfo(url=MINI_APP_URL)),
+                types.InlineKeyboardButton("📋 Birinchi bo'lib e'lon joylash", callback_data="btn_new_listing"),
                 types.InlineKeyboardButton("🏠 Asosiy menyu", callback_data="btn_back_to_menu")
             )
-            bot.send_message(chat_id, "Qidiruvni davom ettirish yoki ilovada to'liq ko'rish:", reply_markup=end_markup)
-
-        else:
             bot.edit_message_text(
                 chat_id=chat_id,
                 message_id=wait_msg.message_id,
-                text="❌ E'lonlarni yuklashda xatolik yuz berdi. Qaytadan urinib ko'ring.",
-                reply_markup=get_main_menu_keyboard()
+                text="📭 Hozircha e'lonlar mavjud emas.\nBirinchi bo'lib e'lon joylang!",
+                reply_markup=markup
             )
+            return
+
+        safe_delete_message(chat_id, wait_msg.message_id)
+        bot.send_message(chat_id, f"📋 <b>Jami {total} ta e'lon mavjud. Eng so'nggilari:</b>")
+
+        results = _serialize_listings_for_bot(listings)
+        _send_public_listing_cards(chat_id, results)
+
+        # Tugatish tugmasi
+        end_markup = types.InlineKeyboardMarkup(row_width=2)
+        end_markup.add(
+            types.InlineKeyboardButton("📍 Tuman bo'yicha filter", callback_data="browse_filter_city"),
+            types.InlineKeyboardButton("📋 E'lon joylash", callback_data="btn_new_listing")
+        )
+        end_markup.add(
+            types.InlineKeyboardButton("📱 Ilovada ko'proq ko'rish", web_app=types.WebAppInfo(url=MINI_APP_URL)),
+            types.InlineKeyboardButton("🏠 Asosiy menyu", callback_data="btn_back_to_menu")
+        )
+        bot.send_message(chat_id, "Qidiruvni davom ettirish yoki ilovada to'liq ko'rish:", reply_markup=end_markup)
     except Exception as e:
-        bot.edit_message_text(
+        safe_delete_message(chat_id, wait_msg.message_id)
+        bot.send_message(
             chat_id=chat_id,
-            message_id=wait_msg.message_id,
             text=f"❌ Xatolik: {e}",
             reply_markup=get_main_menu_keyboard()
         )
@@ -479,84 +587,41 @@ def handle_browse_district_results(call: types.CallbackQuery):
 
     wait_msg = bot.send_message(chat_id, "🔍 E'lonlar qidirilmoqda...")
     try:
-        resp = requests.get(f"{API_BASE_URL}/listings/", params=params, timeout=15)
+        _ensure_django()
+        from listings.services import get_public_listings_queryset
+
+        qs = get_public_listings_queryset().filter(city_id=cid)
+        if did is not None:
+            qs = qs.filter(district_id=did)
+        total = qs.count()
+        listings = list(qs[:5])
         safe_delete_message(chat_id, wait_msg.message_id)
 
-        if resp.status_code == 200:
-            data = resp.json()
-            results = data.get("results", [])
-            total = data.get("count", 0)
-
-            if not results:
-                markup = types.InlineKeyboardMarkup(row_width=1)
-                markup.add(
-                    types.InlineKeyboardButton("📍 Boshqa tuman tanlash", callback_data=f"bfilt_city_{cid}"),
-                    types.InlineKeyboardButton("📋 Bu tumanga e'lon joylash", callback_data="btn_new_listing"),
-                    types.InlineKeyboardButton("🏠 Barcha e'lonlar", callback_data="btn_browse_listings")
-                )
-                bot.send_message(
-                    chat_id=chat_id,
-                    text=f"📭 <b>{district_name or city_name}</b> bo'yicha hozircha e'lonlar topilmadi.\n\nBirinchi bo'lib e'lon joylashingiz yoki boshqa hududni tanlashingiz mumkin:",
-                    reply_markup=markup
-                )
-                return
-
-            bot.send_message(chat_id, f"{heading}\n(Jami {total} ta e'lon topildi)")
-
-            for item in results[:5]:
-                type_icon = "🏠 Xonam bor" if item.get("listing_type") == "have_room" else "🔍 Xona kerak"
-                gender_map = {"male": "👨 Faqat erkaklar", "female": "👩 Faqat ayollar", "any": "🤝 Farqi yo'q"}
-                gender_str = gender_map.get(item.get("gender_preference"), "Farqi yo'q")
-                city = item.get("city_name") or city_name
-                district = item.get("district_name") or district_name
-                addr = item.get("address_line")
-                loc_parts = [city]
-                if district:
-                    loc_parts.append(district)
-                if addr:
-                    loc_parts.append(addr)
-                loc_str = " • ".join(loc_parts)
-
-                price_str = format_price_display(item.get("price", 0), item.get("currency", "USD"))
-                metro_str = f"\n🚇 <b>Metro:</b> {item.get('near_subway')}" if item.get('near_subway') else ""
-                unis_list = item.get("nearby_universities", [])
-                unis_str = f"\n🎓 <b>OTM:</b> {', '.join(unis_list[:3])}" if unis_list else ""
-                amenities_list = item.get("amenities", [])
-                amenities_text = f"\n🛋 <b>Jihozlar:</b> {', '.join(amenities_list[:4])}" if amenities_list else ""
-
-                card = (
-                    f"<b>{item.get('title')}</b>\n\n"
-                    f"📌 <b>Turi:</b> {type_icon}\n"
-                    f"📍 <b>Joylashuv:</b> {loc_str}\n"
-                    f"💰 <b>Narxi:</b> {price_str}\n"
-                    f"👥 <b>Kimga:</b> {gender_str}{metro_str}{unis_str}{amenities_text}\n\n"
-                    f"<i>ID: #{item.get('id')}</i>"
-                )
-
-                item_markup = types.InlineKeyboardMarkup()
-                item_markup.add(types.InlineKeyboardButton(
-                    text="📱 Ilovada ko'rish",
-                    web_app=types.WebAppInfo(url=f"{MINI_APP_URL}/listings/{item.get('id')}")
-                ))
-
-                main_photo = item.get("main_photo")
-                if main_photo:
-                    try:
-                        bot.send_photo(chat_id, photo=main_photo, caption=card, reply_markup=item_markup)
-                    except Exception:
-                        bot.send_message(chat_id, card, reply_markup=item_markup)
-                else:
-                    bot.send_message(chat_id, card, reply_markup=item_markup)
-
-            end_markup = types.InlineKeyboardMarkup(row_width=2)
-            end_markup.add(
+        if not listings:
+            markup = types.InlineKeyboardMarkup(row_width=1)
+            markup.add(
                 types.InlineKeyboardButton("📍 Boshqa tuman tanlash", callback_data=f"bfilt_city_{cid}"),
+                types.InlineKeyboardButton("📋 Bu tumanga e'lon joylash", callback_data="btn_new_listing"),
                 types.InlineKeyboardButton("🏠 Barcha e'lonlar", callback_data="btn_browse_listings")
             )
-            bot.send_message(chat_id, "Boshqa hududlarni qidirish:", reply_markup=end_markup)
+            bot.send_message(
+                chat_id=chat_id,
+                text=f"📭 <b>{district_name or city_name}</b> bo'yicha hozircha e'lonlar topilmadi.\n\nBirinchi bo'lib e'lon joylashingiz yoki boshqa hududni tanlashingiz mumkin:",
+                reply_markup=markup
+            )
+            return
 
-        else:
-            bot.send_message(chat_id, "❌ E'lonlarni yuklashda xatolik yuz berdi.", reply_markup=get_main_menu_keyboard())
+        bot.send_message(chat_id, f"{heading}\n(Jami {total} ta e'lon topildi)")
+
+        results = _serialize_listings_for_bot(listings)
+        _send_public_listing_cards(chat_id, results, default_city=city_name, default_district=district_name)
+
+        end_markup = types.InlineKeyboardMarkup(row_width=2)
+        end_markup.add(
+            types.InlineKeyboardButton("📍 Boshqa tuman tanlash", callback_data=f"bfilt_city_{cid}"),
+            types.InlineKeyboardButton("🏠 Barcha e'lonlar", callback_data="btn_browse_listings")
+        )
+        bot.send_message(chat_id, "Boshqa hududlarni qidirish:", reply_markup=end_markup)
     except Exception as e:
         safe_delete_message(chat_id, wait_msg.message_id)
         bot.send_message(chat_id, f"❌ Xatolik: {e}", reply_markup=get_main_menu_keyboard())
@@ -595,13 +660,14 @@ def init_user_draft(user):
 @bot.message_handler(commands=['new'])
 def start_new_listing(update):
     user = update.from_user
-    chat_id = update.message.chat.id if isinstance(update, types.CallbackQuery) else update.chat.id
+    msg = getattr(update, "message", None)
+    chat_id = _get_update_chat_id(update)
     if not is_allowed_user(user):
         bot.send_message(chat_id, "⛔ Kirish cheklangan! Bot hozirda yopiq test rejimida.")
         return
     init_user_draft(user)
     bot.clear_step_handler_by_chat_id(chat_id)
-    render_step_1_type(chat_id, message_id=update.message.message_id if isinstance(update, types.CallbackQuery) else None)
+    render_step_1_type(chat_id, message_id=msg.message_id if msg is not None else None)
 
 
 def render_step_1_type(chat_id, message_id=None):
@@ -767,19 +833,19 @@ def process_address_step(message: types.Message):
         lon = message.location.longitude
         addr_line = f"GPS: {lat:.5f}, {lon:.5f}"
         try:
-            resp = requests.get(
+            req = urllib.request.Request(
                 f"https://nominatim.openstreetmap.org/reverse?format=json&lat={lat}&lon={lon}&zoom=18&addressdetails=1",
                 headers={"User-Agent": "SherikBot/1.0"},
-                timeout=5
             )
-            if resp.status_code == 200:
-                geo_data = resp.json()
-                road = geo_data.get("address", {}).get("road")
-                suburb = geo_data.get("address", {}).get("suburb") or geo_data.get("address", {}).get("residential")
-                if road and suburb:
-                    addr_line = f"{suburb}, {road}"
-                elif geo_data.get("display_name"):
-                    addr_line = ", ".join(geo_data["display_name"].split(",")[:2]).strip()
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                if resp.status == 200:
+                    geo_data = json.loads(resp.read().decode("utf-8"))
+                    road = geo_data.get("address", {}).get("road")
+                    suburb = geo_data.get("address", {}).get("suburb") or geo_data.get("address", {}).get("residential")
+                    if road and suburb:
+                        addr_line = f"{suburb}, {road}"
+                    elif geo_data.get("display_name"):
+                        addr_line = ", ".join(geo_data["display_name"].split(",")[:2]).strip()
         except Exception:
             pass
 
@@ -2235,29 +2301,33 @@ def handle_confirm_save(call: types.CallbackQuery):
     draft = user_drafts[user_id]
 
     try:
-        # 1. Telegram user orqali backend'dan JWT token olish
-        auth_data = {
-            "telegram_id": draft.get("telegram_id", user_id),
-            "first_name": draft.get("first_name", call.from_user.first_name or "Telegram User"),
-            "last_name": draft.get("last_name", call.from_user.last_name or ""),
-            "username": draft.get("username", call.from_user.username or ""),
-            "phone_number": draft.get("phone_number", "")
-        }
-        auth_resp = requests.post(f"{API_BASE_URL}/auth/telegram/", json=auth_data, timeout=15)
+        _ensure_django()
+        from rest_framework import exceptions as drf_exceptions
+        from listings.serializers import ListingCreateUpdateSerializer
+        from users.services import log_admin_action
 
-        if auth_resp.status_code != 200:
+        # 1. Telegram foydalanuvchisini ORM orqali olish / yaratish
+        tg_identity = SimpleNamespace(
+            id=draft.get("telegram_id", user_id),
+            first_name=draft.get("first_name") or call.from_user.first_name or "Telegram User",
+            last_name=draft.get("last_name") or call.from_user.last_name or "",
+            username=draft.get("username") or call.from_user.username or "",
+        )
+        try:
+            user = _get_or_create_bot_user(
+                tg_identity,
+                phone_number=draft.get("phone_number", ""),
+            )
+        except PermissionError as auth_err:
             safe_delete_message(chat_id, wait_msg.message_id)
             bot.send_message(
                 chat_id=chat_id,
-                text=f"❌ Autentifikatsiya xatosi: {auth_resp.text}",
+                text=f"❌ Autentifikatsiya xatosi: {html.escape(str(auth_err))}",
                 reply_markup=get_main_menu_keyboard()
             )
             return
 
-        token = auth_resp.json().get("access")
-        headers = {"Authorization": f"Bearer {token}"}
-
-        # 2. E'lonni yaratish
+        # 2. E'lonni mavjud serializer va moderatsiya servisi orqali yaratish
         near_subway = draft.get("near_subway", "")
         if not near_subway and draft.get("selected_metros"):
             near_subway = ", ".join(draft.get("selected_metros"))
@@ -2286,44 +2356,39 @@ def handle_confirm_save(call: types.CallbackQuery):
             if draft.get("total_floors"):
                 listing_payload["total_floors"] = draft["total_floors"]
 
-        create_resp = requests.post(f"{API_BASE_URL}/listings/", json=listing_payload, headers=headers, timeout=15)
-
-        if create_resp.status_code not in [200, 201]:
+        req_ctx = _build_bot_request_context(user)
+        serializer = ListingCreateUpdateSerializer(data=listing_payload, context={"request": req_ctx})
+        try:
+            serializer.is_valid(raise_exception=True)
+            listing = serializer.save()
+        except drf_exceptions.ValidationError as val_err:
             safe_delete_message(chat_id, wait_msg.message_id)
             bot.send_message(
                 chat_id=chat_id,
-                text=f"❌ E'lon yaratishda xato: {create_resp.text}",
+                text=f"❌ E'lon yaratishda xato: {html.escape(_format_validation_error(val_err.detail))}",
                 reply_markup=get_main_menu_keyboard()
             )
             return
 
-        created_data = create_resp.json()
-        listing_id = created_data.get("id")
-        mod_status = created_data.get("moderation_status", "pending")
+        log_admin_action(user, "BOT_CREATE_LISTING", listing, "Telegram bot orqali e'lon yaratildi")
 
-        # 3. Rasmlarni yuklash (barcha yuklangan rasmlar)
+        listing_id = listing.id
+        mod_status = listing.moderation_status
+
+        # 3. Rasmlarni ListingPhoto modeliga saqlash (yuklash xatolari aniq ko'rsatiladi)
         photo_ids = draft.get("photo_file_ids", [])
         if not photo_ids and draft.get("photo_file_id"):
             photo_ids = [draft["photo_file_id"]]
 
+        uploaded_count = 0
+        photo_errors = []
         for idx, photo_id in enumerate(photo_ids):
             try:
-                file_info = bot.get_file(photo_id)
-                downloaded_file = bot.download_file(file_info.file_path)
-
-                files = {
-                    "image": (f"photo_{idx}.jpg", io.BytesIO(downloaded_file), "image/jpeg")
-                }
-                data = {"is_main": "true" if idx == 0 else "false"}
-                requests.post(
-                    f"{API_BASE_URL}/listings/{listing_id}/photos/",
-                    headers=headers,
-                    files=files,
-                    data=data,
-                    timeout=30
-                )
+                _save_bot_listing_photo(listing, photo_id, is_main=(uploaded_count == 0), idx=idx)
+                uploaded_count += 1
             except Exception as pe:
-                print(f"Rasm #{idx} yuklash xatosi: {pe}")
+                err_detail = _format_validation_error(getattr(pe, "detail", str(pe)))
+                photo_errors.append(f"{idx + 1}-rasm: {err_detail}")
 
         # Tugatish va tozalash
         if user_id in user_drafts:
@@ -2354,18 +2419,23 @@ def handle_confirm_save(call: types.CallbackQuery):
         if listing_payload.get("floor") and listing_payload.get("total_floors"):
             room_summary_line += f"🏢 <b>Qavat:</b> {listing_payload['floor']} / {listing_payload['total_floors']}\n"
 
+        photo_warn_block = ""
+        if photo_errors:
+            errors_joined = "\n".join(f"• {html.escape(msg)}" for msg in photo_errors)
+            photo_warn_block = f"\n\n⚠️ <b>Ba'zi rasmlar yuklanmadi:</b>\n{errors_joined}"
+
         success_text = (
             f"🎉 <b>E'loningiz muvaffaqiyatli saqlandi!</b>\n\n"
             f"📋 <b>E'lon raqami:</b> #{listing_id}\n"
-            f"📍 <b>Joylashuv:</b> {loc_disp}\n"
+            f"📍 <b>Joylashuv:</b> {html.escape(loc_disp)}\n"
             f"💰 <b>Narx:</b> {price_disp}\n"
             f"{room_summary_line}"
-            f"🚇 <b>Yaqin metro:</b> {metro_disp}\n"
-            f"🎓 <b>Yaqin OTMlar:</b> {unis_disp}\n"
-            f"🛋 <b>Jihozlar:</b> {amenities_disp}\n"
-            f"📸 <b>Yuklangan rasmlar:</b> {len(photo_ids)} ta\n"
+            f"🚇 <b>Yaqin metro:</b> {html.escape(metro_disp)}\n"
+            f"🎓 <b>Yaqin OTMlar:</b> {html.escape(unis_disp)}\n"
+            f"🛋 <b>Jihozlar:</b> {html.escape(amenities_disp)}\n"
+            f"📸 <b>Yuklangan rasmlar:</b> {uploaded_count} ta\n"
             f"{status_line}\n\n"
-            f"{status_note}"
+            f"{status_note}{photo_warn_block}"
         )
 
         fin_markup = types.InlineKeyboardMarkup()
@@ -2416,28 +2486,20 @@ def handle_my_listings(call: types.CallbackQuery):
     wait_msg = bot.send_message(chat_id, "⏳ E'lonlaringiz yuklanmoqda...")
 
     try:
-        auth_data = {
-            "telegram_id": user_id,
-            "first_name": call.from_user.first_name or "",
-            "username": call.from_user.username or "",
-        }
-        auth_resp = requests.post(f"{API_BASE_URL}/auth/telegram/", json=auth_data, timeout=15)
-        if auth_resp.status_code != 200:
+        _ensure_django()
+        from listings.services import get_user_listings_queryset
+
+        try:
+            user = _get_or_create_bot_user(call.from_user)
+        except PermissionError as auth_err:
             safe_delete_message(chat_id, wait_msg.message_id)
-            bot.send_message(chat_id, "❌ Tizimga ulanishda xatolik yuz berdi.", reply_markup=get_main_menu_keyboard())
+            bot.send_message(chat_id, f"❌ Tizimga ulanishda xatolik: {html.escape(str(auth_err))}", reply_markup=get_main_menu_keyboard())
             return
 
-        token = auth_resp.json().get("access")
-        headers = {"Authorization": f"Bearer {token}"}
-        my_resp = requests.get(f"{API_BASE_URL}/listings/my/", headers=headers, timeout=15)
-
+        listings = list(get_user_listings_queryset(user))
         safe_delete_message(chat_id, wait_msg.message_id)
 
-        if my_resp.status_code != 200:
-            bot.send_message(chat_id, "❌ E'lonlarni olishda xatolik yuz berdi.", reply_markup=get_main_menu_keyboard())
-            return
-
-        results = my_resp.json().get("results", [])
+        results = _serialize_listings_for_bot(listings, viewer=user)
         if not results:
             markup = types.InlineKeyboardMarkup()
             markup.add(types.InlineKeyboardButton("📋 Yangi e'lon berish", callback_data="btn_new_listing"))
@@ -2658,30 +2720,47 @@ def handle_set_cap(call: types.CallbackQuery):
 
 def _patch_listing(chat_id, user, listing_id, patch_data):
     try:
-        auth_data = {
-            "telegram_id": user.id,
-            "first_name": user.first_name or "",
-            "username": user.username or "",
-        }
-        auth_resp = requests.post(f"{API_BASE_URL}/auth/telegram/", json=auth_data, timeout=15)
-        if auth_resp.status_code == 200:
-            token = auth_resp.json().get("access")
-            headers = {"Authorization": f"Bearer {token}"}
-            resp = requests.patch(f"{API_BASE_URL}/listings/{listing_id}/", json=patch_data, headers=headers, timeout=15)
-            if resp.status_code in [200, 204]:
-                markup = types.InlineKeyboardMarkup()
-                markup.add(types.InlineKeyboardButton("👤 Mening e'lonlarim", callback_data="btn_my_listings"))
-                markup.add(types.InlineKeyboardButton("🏠 Bosh menyu", callback_data="btn_back_to_menu"))
-                bot.send_message(
-                    chat_id,
-                    f"✅ <b>#{listing_id} raqamli e'lon muvaffaqiyatli tahrirlandi!</b>",
-                    reply_markup=markup
-                )
-                return
-            else:
-                bot.send_message(chat_id, f"❌ Tahrirlashda xato: {resp.text}")
-                return
-        bot.send_message(chat_id, "❌ Autentifikatsiya xatosi yuz berdi.")
+        _ensure_django()
+        from rest_framework import exceptions as drf_exceptions
+        from listings.serializers import ListingCreateUpdateSerializer
+        from listings.services import get_user_listings_queryset
+        from users.services import log_admin_action
+
+        try:
+            db_user = _get_or_create_bot_user(user)
+        except PermissionError as auth_err:
+            bot.send_message(chat_id, f"❌ Autentifikatsiya xatosi: {html.escape(str(auth_err))}")
+            return
+
+        listing = get_user_listings_queryset(db_user).filter(pk=listing_id).first()
+        if not listing:
+            bot.send_message(chat_id, "❌ E'lon topilmadi yoki sizga tegishli emas.")
+            return
+
+        req_ctx = _build_bot_request_context(db_user)
+        serializer = ListingCreateUpdateSerializer(listing, data=patch_data, partial=True, context={"request": req_ctx})
+        try:
+            serializer.is_valid(raise_exception=True)
+            updated = serializer.save()
+        except drf_exceptions.ValidationError as val_err:
+            bot.send_message(chat_id, f"❌ Tahrirlashda xato: {html.escape(_format_validation_error(val_err.detail))}")
+            return
+
+        log_admin_action(
+            db_user,
+            "BOT_UPDATE_LISTING",
+            updated,
+            f"Yangilangan maydonlar: {', '.join(patch_data.keys())}",
+        )
+
+        markup = types.InlineKeyboardMarkup()
+        markup.add(types.InlineKeyboardButton("👤 Mening e'lonlarim", callback_data="btn_my_listings"))
+        markup.add(types.InlineKeyboardButton("🏠 Bosh menyu", callback_data="btn_back_to_menu"))
+        bot.send_message(
+            chat_id,
+            f"✅ <b>#{listing_id} raqamli e'lon muvaffaqiyatli tahrirlandi!</b>",
+            reply_markup=markup
+        )
     except Exception as e:
         bot.send_message(chat_id, f"❌ Xatolik: {e}")
 
@@ -2706,29 +2785,31 @@ def handle_del_confirm(call: types.CallbackQuery):
     lid = int(call.data.replace("my_del_confirm_", ""))
     chat_id = call.message.chat.id
     try:
-        auth_data = {
-            "telegram_id": call.from_user.id,
-            "first_name": call.from_user.first_name or "",
-            "username": call.from_user.username or "",
-        }
-        auth_resp = requests.post(f"{API_BASE_URL}/auth/telegram/", json=auth_data, timeout=15)
-        if auth_resp.status_code == 200:
-            token = auth_resp.json().get("access")
-            headers = {"Authorization": f"Bearer {token}"}
-            del_resp = requests.delete(f"{API_BASE_URL}/listings/{lid}/", headers=headers, timeout=15)
-            if del_resp.status_code in [200, 204]:
-                markup = types.InlineKeyboardMarkup()
-                markup.add(types.InlineKeyboardButton("👤 E'lonlarimga qaytish", callback_data="btn_my_listings"))
-                bot.send_message(
-                    chat_id,
-                    f"🗑 <b>#{lid} raqamli e'lon muvaffaqiyatli o'chirildi!</b>",
-                    reply_markup=markup
-                )
-                return
-            else:
-                bot.send_message(chat_id, f"❌ O'chirishda xatolik: {del_resp.text}")
-                return
-        bot.send_message(chat_id, "❌ Autentifikatsiya xatosi.")
+        _ensure_django()
+        from listings.services import get_user_listings_queryset, soft_delete_listing
+        from users.services import log_admin_action
+
+        try:
+            db_user = _get_or_create_bot_user(call.from_user)
+        except PermissionError as auth_err:
+            bot.send_message(chat_id, f"❌ Autentifikatsiya xatosi: {html.escape(str(auth_err))}")
+            return
+
+        listing = get_user_listings_queryset(db_user).filter(pk=lid).first()
+        if not listing:
+            bot.send_message(chat_id, "❌ E'lon topilmadi yoki allaqachon o'chirilgan.")
+            return
+
+        soft_delete_listing(listing)
+        log_admin_action(db_user, "BOT_DELETE_LISTING", listing, "Bot orqali soft-delete qilindi")
+
+        markup = types.InlineKeyboardMarkup()
+        markup.add(types.InlineKeyboardButton("👤 E'lonlarimga qaytish", callback_data="btn_my_listings"))
+        bot.send_message(
+            chat_id,
+            f"🗑 <b>#{lid} raqamli e'lon muvaffaqiyatli o'chirildi!</b>",
+            reply_markup=markup
+        )
     except Exception as e:
         bot.send_message(chat_id, f"❌ Xatolik: {e}")
 
