@@ -55,6 +55,10 @@ class ListingAdmin(admin.ModelAdmin):
                 'address_line',
                 'price',
                 'capacity',
+                'total_residents',
+                'rooms_count',
+                'floor',
+                'total_floors',
                 'gender_preference',
                 'status',
             )

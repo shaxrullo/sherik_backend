@@ -61,6 +61,9 @@ class ListingListSerializer(serializers.ModelSerializer):
             'currency',
             'capacity',
             'total_residents',
+            'rooms_count',
+            'floor',
+            'total_floors',
             'gender_preference',
             'amenities',
             'near_subway',
@@ -128,6 +131,9 @@ class ListingDetailSerializer(serializers.ModelSerializer):
             'currency',
             'capacity',
             'total_residents',
+            'rooms_count',
+            'floor',
+            'total_floors',
             'gender_preference',
             'amenities',
             'near_subway',
@@ -190,6 +196,9 @@ class ListingCreateUpdateSerializer(serializers.ModelSerializer):
             'currency',
             'capacity',
             'total_residents',
+            'rooms_count',
+            'floor',
+            'total_floors',
             'gender_preference',
             'amenities',
             'near_subway',
@@ -229,6 +238,23 @@ class ListingCreateUpdateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Joylar soni kamida 1 bo'lishi kerak.")
         return value
 
+    def _validate_positive_optional(self, value, label: str):
+        if value is not None and value < 1:
+            raise serializers.ValidationError(f"{label} kamida 1 bo'lishi kerak.")
+        return value
+
+    def validate_total_residents(self, value):
+        return self._validate_positive_optional(value, "Umumiy odamlar soni")
+
+    def validate_rooms_count(self, value):
+        return self._validate_positive_optional(value, "Xonalar soni")
+
+    def validate_floor(self, value):
+        return self._validate_positive_optional(value, "Qavat")
+
+    def validate_total_floors(self, value):
+        return self._validate_positive_optional(value, "Bino qavatliligi")
+
     def validate(self, attrs):
         city = attrs.get('city') or (self.instance.city if self.instance else None)
         district = attrs.get('district') or (self.instance.district if self.instance else None)
@@ -237,6 +263,20 @@ class ListingCreateUpdateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({
                 'district_id': f"Tanlangan tuman ({district.name}) tanlangan shaharga ({city.name}) tegishli emas."
             })
+
+        floor = attrs.get('floor', self.instance.floor if self.instance else None)
+        total_floors = attrs.get('total_floors', self.instance.total_floors if self.instance else None)
+        if floor is not None and total_floors is not None and floor > total_floors:
+            raise serializers.ValidationError({
+                'floor': "Qavat bino qavatliligidan katta bo'lishi mumkin emas."
+            })
+
+        capacity = attrs.get('capacity', self.instance.capacity if self.instance else None)
+        if 'total_residents' in attrs and attrs['total_residents'] is not None and capacity is not None:
+            if attrs['total_residents'] < capacity:
+                raise serializers.ValidationError({
+                    'total_residents': "Umumiy odamlar soni kerakli sheriklar sonidan kam bo'lishi mumkin emas."
+                })
         return attrs
 
     def create(self, validated_data):

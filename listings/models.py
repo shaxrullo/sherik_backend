@@ -84,6 +84,24 @@ class Listing(models.Model):
         verbose_name="Umumiy yashovchilar soni (jami)",
         help_text="Kvartirada jami yashovchilar soni",
     )
+    rooms_count = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        verbose_name="Xonalar soni",
+        help_text="Masalan: 2 (2 xonali uy/kvartira)",
+    )
+    floor = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        verbose_name="Qavati",
+        help_text="Uy yoki kvartira nechanchi qavatda joylashganligi",
+    )
+    total_floors = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        verbose_name="Bino qavatliligi",
+        help_text="Bino jami necha qavatdan iboratligi",
+    )
     gender_preference = models.CharField(
         max_length=10,
         choices=GenderPreference.choices,

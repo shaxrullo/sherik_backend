@@ -301,6 +301,44 @@ class ListingAPITests(TestCase):
         self.assertEqual(res_del.status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse(ListingPhoto.objects.filter(id=photo_id).exists())
 
+    def test_property_details_saved_and_validated(self):
+        """have_room e'lonlarida total_residents, rooms_count, floor, total_floors saqlanishi va validatsiyasi."""
+        self.client.force_authenticate(user=self.user2)
+        valid_payload = {
+            'title': "Farg'ona markazida 3 xonali kvartira",
+            'description': "Hamma sharoitlari bor keng kvartira",
+            'listing_type': 'have_room',
+            'city_id': self.toshkent.id,
+            'price': 200,
+            'capacity': 2,
+            'total_residents': 4,
+            'rooms_count': 3,
+            'floor': 4,
+            'total_floors': 9,
+            'gender_preference': 'male',
+        }
+        res = self.client.post(self.list_create_url, valid_payload)
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+
+        detail_res = self.client.get(reverse('listings:detail', args=[res.data['id']]))
+        self.assertEqual(detail_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail_res.data['total_residents'], 4)
+        self.assertEqual(detail_res.data['rooms_count'], 3)
+        self.assertEqual(detail_res.data['floor'], 4)
+        self.assertEqual(detail_res.data['total_floors'], 9)
+
+        # Qavat bino qavatliligidan katta bo'lsa -> 400
+        bad_floor = {**valid_payload, 'floor': 10, 'total_floors': 9}
+        res_bad_floor = self.client.post(self.list_create_url, bad_floor)
+        self.assertEqual(res_bad_floor.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('floor', res_bad_floor.data)
+
+        # Jami odamlar soni kerakli sheriklardan kam bo'lsa -> 400
+        bad_residents = {**valid_payload, 'capacity': 3, 'total_residents': 2}
+        res_bad_res = self.client.post(self.list_create_url, bad_residents)
+        self.assertEqual(res_bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('total_residents', res_bad_res.data)
+
 
 class FileUploadValidationTests(TestCase):
     """Fayl yuklash validatsiyasi testlari."""
