@@ -1,4 +1,9 @@
 import os
+import hmac
+import hashlib
+import time
+import urllib.parse
+import json
 from django.db.models import Q
 from .models import AdminActionLog, User
 
@@ -190,3 +195,50 @@ def authenticate_or_create_telegram_user(
     return user
 
 
+def verify_telegram_webapp_data(init_data: str, bot_token: str) -> dict:
+    """
+    Verify Telegram Mini App initData per official spec.
+    Raises ValueError on invalid/expired data.
+    Returns dict of verified fields on success.
+    """
+    parsed = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True))
+    received_hash = parsed.pop('hash', None)
+    if not received_hash:
+        raise ValueError('Missing hash in initData')
+
+    # Validate auth_date (must be within 24 hours)
+    auth_date_str = parsed.get('auth_date')
+    if not auth_date_str:
+        raise ValueError('Missing auth_date in initData')
+    try:
+        auth_date = int(auth_date_str)
+    except ValueError:
+        raise ValueError('Invalid auth_date format')
+    
+    current_time = time.time()
+    if current_time - auth_date > 86400:  # 24 hours in seconds
+        raise ValueError('initData expired (auth_date too old)')
+
+    # Build data-check string: sorted key=value pairs joined by \n
+    data_check_string = '\n'.join(
+        f'{k}={v}' for k, v in sorted(parsed.items())
+    )
+
+    # secret_key = HMAC_SHA256(key="WebAppData", message=bot_token)
+    secret_key = hmac.new(
+        b'WebAppData',
+        bot_token.encode(),
+        hashlib.sha256
+    ).digest()
+
+    # expected hash
+    expected_hash = hmac.new(
+        secret_key,
+        data_check_string.encode(),
+        hashlib.sha256
+    ).hexdigest()
+
+    if not hmac.compare_digest(expected_hash, received_hash):
+        raise ValueError('Invalid initData hash')
+
+    return parsed

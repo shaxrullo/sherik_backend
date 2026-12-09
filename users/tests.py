@@ -3,8 +3,33 @@ from django.test import TestCase
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APIClient
+import hmac
+import hashlib
+import json
+import time
+import urllib.parse
 
 from .models import User, LifestylePreference, City
+
+
+TEST_BOT_TOKEN = 'test_bot_token_12345'
+
+
+def _generate_valid_init_data(bot_token=TEST_BOT_TOKEN, age_seconds=0, user_id=123456789):
+    """Generate a valid HMAC-signed initData string for testing."""
+    auth_date = int(time.time()) - age_seconds
+    user_obj = json.dumps({'id': user_id, 'first_name': 'Test', 'username': 'testuser'})
+    # Build fields dict (no hash yet)
+    fields = {
+        'auth_date': str(auth_date),
+        'user': user_obj,
+        'query_id': 'test_query_id',
+    }
+    data_check_string = '\n'.join(f'{k}={v}' for k, v in sorted(fields.items()))
+    secret_key = hmac.new(b'WebAppData', bot_token.encode(), hashlib.sha256).digest()
+    hash_val = hmac.new(secret_key, data_check_string.encode(), hashlib.sha256).hexdigest()
+    fields['hash'] = hash_val
+    return urllib.parse.urlencode(fields)
 
 
 class UsersAuthAPITests(TestCase):
@@ -212,3 +237,79 @@ class UsersAuthAPITests(TestCase):
         self.assertIn('refresh', response.data)
         self.assertEqual(response.data['user']['email'], 'googleuser@gmail.com')
         self.assertTrue(User.objects.filter(email='googleuser@gmail.com').exists())
+
+
+class TelegramAuthTestCase(TestCase):
+    """Tests for Telegram WebApp HMAC auth verification."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.url = reverse('auth:telegram_auth')
+
+    @patch('users.views.settings.TELEGRAM_BOT_TOKEN', TEST_BOT_TOKEN)
+    def test_telegram_auth_valid_signature(self):
+        """Valid initData returns 200 with JWT tokens."""
+        init_data = _generate_valid_init_data()
+        response = self.client.post(self.url, {'initData': init_data}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn('access', response.data)
+        self.assertIn('refresh', response.data)
+        self.assertIn('user', response.data)
+        self.assertEqual(response.data['user']['email'], 'tg_123456789@sherik.uz')
+
+    @patch('users.views.settings.TELEGRAM_BOT_TOKEN', TEST_BOT_TOKEN)
+    def test_telegram_auth_tampered_hash(self):
+        """Tampered hash returns 401."""
+        init_data = _generate_valid_init_data()
+        # Tamper with the hash by modifying it to something invalid
+        parsed = dict(urllib.parse.parse_qsl(init_data))
+        parsed['hash'] = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+        tampered = urllib.parse.urlencode(parsed)
+        response = self.client.post(self.url, {'initData': tampered}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertIn('error', response.data)
+
+    @patch('users.views.settings.TELEGRAM_BOT_TOKEN', TEST_BOT_TOKEN)
+    def test_telegram_auth_expired_timestamp(self):
+        """initData older than 24h returns 401."""
+        init_data = _generate_valid_init_data(age_seconds=90000)  # 25 hours
+        response = self.client.post(self.url, {'initData': init_data}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertIn('error', response.data)
+
+    @patch('users.views.settings.TELEGRAM_BOT_TOKEN', TEST_BOT_TOKEN)
+    def test_telegram_auth_missing_hash(self):
+        """initData without hash field returns 401."""
+        init_data = _generate_valid_init_data()
+        parsed = dict(urllib.parse.parse_qsl(init_data))
+        del parsed['hash']
+        no_hash = urllib.parse.urlencode(parsed)
+        response = self.client.post(self.url, {'initData': no_hash}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertIn('error', response.data)
+
+    def test_telegram_auth_no_initdata(self):
+        """Missing initData field returns 400."""
+        response = self.client.post(self.url, {}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('error', response.data)
+
+    @patch('users.views.settings.TELEGRAM_BOT_TOKEN', TEST_BOT_TOKEN)
+    def test_telegram_auth_creates_user_on_first_login(self):
+        """User is created on first valid login."""
+        init_data = _generate_valid_init_data(user_id=999888777)
+        self.assertFalse(User.objects.filter(email='tg_999888777@sherik.uz').exists())
+        response = self.client.post(self.url, {'initData': init_data}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(User.objects.filter(email='tg_999888777@sherik.uz').exists())
+
+    @patch('users.views.settings.TELEGRAM_BOT_TOKEN', TEST_BOT_TOKEN)
+    def test_telegram_auth_returns_tokens(self):
+        """Response includes access and refresh tokens."""
+        init_data = _generate_valid_init_data()
+        response = self.client.post(self.url, {'initData': init_data}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn('access', response.data)
+        self.assertIn('refresh', response.data)
+        self.assertIsNotNone(response.data['access'])
+        self.assertIsNotNone(response.data['refresh'])

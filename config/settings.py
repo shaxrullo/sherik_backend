@@ -214,6 +214,9 @@ SPECTACULAR_SETTINGS = {
 # Google Auth
 GOOGLE_CLIENT_ID = env('GOOGLE_CLIENT_ID', default='')
 
+# Telegram Bot Settings
+TELEGRAM_BOT_TOKEN = env('TELEGRAM_BOT_TOKEN', default='')
+
 # Admin URL path
 ADMIN_URL = env('ADMIN_URL', default='admin/').strip('/') + '/'
 LOGIN_REDIRECT_URL = '/' + ADMIN_URL

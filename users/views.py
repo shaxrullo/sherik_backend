@@ -4,9 +4,11 @@ from rest_framework.response import Response
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from rest_framework_simplejwt.tokens import RefreshToken
 from drf_spectacular.utils import extend_schema, OpenApiResponse
+from django.conf import settings
+import json
 
 from .models import User, LifestylePreference, City, District
-from .services import authenticate_or_create_telegram_user
+from .services import authenticate_or_create_telegram_user, verify_telegram_webapp_data
 from .serializers import (
     UserRegistrationSerializer,
     CustomTokenObtainPairSerializer,
@@ -139,23 +141,40 @@ class PublicUserDetailView(generics.RetrieveAPIView):
 @extend_schema(
     tags=['Auth'],
     summary="Telegram foydalanuvchisi uchun autentifikatsiya",
-    description="Telegram ID va profil ma'lumotlari orqali foydalanuvchini tizimga kiritadi yoki ro'yxatdan o'tkazadi.",
+    description="Telegram Mini App initData orqali foydalanuvchini tizimga kiritadi yoki ro'yxatdan o'tkazadi.",
 )
 class TelegramAuthView(APIView):
-    """Telegram bot va WebApp orqali avtomatik login / register."""
+    """Telegram Mini App orqali avtomatik login / register."""
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
-        telegram_id = request.data.get('telegram_id')
+        init_data = request.data.get('initData')
+        if not init_data:
+            return Response({'error': 'initData required'}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            verified_data = verify_telegram_webapp_data(init_data, settings.TELEGRAM_BOT_TOKEN)
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_401_UNAUTHORIZED)
+
+        # Extract user info from verified_data
+        # The 'user' field in initData is a JSON string
+        user_json_str = verified_data.get('user', '{}')
+        try:
+            user_info = json.loads(user_json_str)
+        except (json.JSONDecodeError, TypeError):
+            return Response({'error': 'Invalid user data in initData'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        telegram_id = str(user_info.get('id', ''))
         if not telegram_id:
-            return Response({'error': "telegram_id kiritilishi shart."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': 'Missing telegram_id in initData'}, status=status.HTTP_401_UNAUTHORIZED)
 
         try:
             user = authenticate_or_create_telegram_user(
                 telegram_id=telegram_id,
-                first_name=request.data.get('first_name', ''),
-                last_name=request.data.get('last_name', ''),
-                username=request.data.get('username', ''),
+                first_name=user_info.get('first_name', ''),
+                last_name=user_info.get('last_name', ''),
+                username=user_info.get('username', ''),
                 phone_number=request.data.get('phone_number', ''),
                 reset_phone=bool(request.data.get('reset_phone')),
             )
