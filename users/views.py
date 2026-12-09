@@ -1,3 +1,4 @@
+import os
 from rest_framework import generics, status, permissions
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -153,13 +154,15 @@ class TelegramAuthView(APIView):
         username = request.data.get('username', '') or ''
         phone_number = request.data.get('phone_number', '') or ''
 
-        # Faqat @id_441 foydalanuvchisiga ruxsat berish
-        clean_user = username.strip().lstrip('@').lower()
-        if clean_user != 'id_441':
-            return Response(
-                {'error': "Kechirasiz, platforma hozirda yopiq test rejimida. Faqat @id_441 uchun ruxsat berilgan."},
-                status=status.HTTP_403_FORBIDDEN
-            )
+        # Yopiq test rejimi faqat TELEGRAM_TEST_MODE=True bo'lgandagina ishlaydi
+        if os.environ.get('TELEGRAM_TEST_MODE', 'False').lower() == 'true':
+            test_id = os.environ.get('TELEGRAM_TEST_ID', 'id_441').strip().lstrip('@').lower()
+            clean_user = username.strip().lstrip('@').lower()
+            if clean_user != test_id:
+                return Response(
+                    {'error': "Kechirasiz, platforma hozirda yopiq test rejimida."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
 
         email = f"tg_{telegram_id}@sherik.uz"
         user = User.objects.filter(email=email).first()
@@ -180,7 +183,17 @@ class TelegramAuthView(APIView):
             user.set_unusable_password()
             user.save()
         else:
-            updated = False
+            if not user.is_active:
+                if user.blocked_reason:
+                    return Response(
+                        {'error': f"Hisobingiz bloklangan: {user.blocked_reason}"},
+                        status=status.HTTP_403_FORBIDDEN
+                    )
+                user.is_active = True
+                updated = True
+            else:
+                updated = False
+
             if request.data.get('reset_phone'):
                 user.phone_number = ''
                 updated = True

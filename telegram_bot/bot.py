@@ -2,6 +2,7 @@
 Sherik Topish — Telegram Bot
 Bot: @SheriktopishBot
 """
+import html
 import io
 import os
 import threading
@@ -124,49 +125,49 @@ def auto_answer_callback(bot_instance, call):
 
 
 def get_main_menu_keyboard():
-    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup = types.InlineKeyboardMarkup(row_width=2)
     btn_webapp = types.InlineKeyboardButton(
         text="🚀 Ilovani ochish",
         web_app=types.WebAppInfo(url=MINI_APP_URL)
     )
     btn_new = types.InlineKeyboardButton(
-        text="📋 E'lon joylash (Ilovada)",
-        web_app=types.WebAppInfo(url=f"{MINI_APP_URL}/listings/new")
+        text="📋 E'lon joylash",
+        callback_data="btn_new_listing"
     )
     btn_browse = types.InlineKeyboardButton(
-        text="🔍 E'lonlar (Ilovada)",
-        web_app=types.WebAppInfo(url=MINI_APP_URL)
+        text="🔍 E'lonlar",
+        callback_data="btn_browse_listings"
     )
     btn_my = types.InlineKeyboardButton(
         text="👤 Mening e'lonlarim",
-        web_app=types.WebAppInfo(url=f"{MINI_APP_URL}/my/listings")
+        callback_data="btn_my_listings"
+    )
+    btn_help = types.InlineKeyboardButton(
+        text="ℹ️ Yordam",
+        callback_data="btn_help"
     )
 
     markup.add(btn_webapp)
-    markup.add(btn_new)
-    markup.add(btn_browse)
-    markup.add(btn_my)
+    markup.add(btn_new, btn_browse)
+    markup.add(btn_my, btn_help)
     return markup
 
 
 def is_allowed_user(user):
     """
     Bot'ga ruxsat berish tekshiruvi.
-    
+
+    TELEGRAM_TEST_MODE=False (default) bo'lsa:
+        - Barcha foydalanuvchilar ruxsatli
+
     TELEGRAM_TEST_MODE=True bo'lsa:
         - Faqat TELEGRAM_TEST_ID uchun ruxsat (default: @id_441)
-    
-    TELEGRAM_TEST_MODE=False bo'lsa:
-        - Barcha foydalanuvchilar ruxsatli
     """
-    # .env'dan o'qish
-    test_mode = os.environ.get('TELEGRAM_TEST_MODE', 'True').lower() == 'true'
-    
-    # Test rejimi o'chirilsa, barcha foydalanuvchi ruxsatli
+    test_mode = os.environ.get('TELEGRAM_TEST_MODE', 'False').lower() == 'true'
+
     if not test_mode:
         return True
-    
-    # Test rejimi: faqat test ID'si ruxsatli
+
     test_id = os.environ.get('TELEGRAM_TEST_ID', 'id_441').strip().lstrip('@').lower()
     uname = (getattr(user, 'username', '') or '').strip().lstrip('@').lower()
     return uname == test_id
@@ -179,7 +180,7 @@ def handle_start(message: types.Message):
     if not is_allowed_user(message.from_user):
         bot.send_message(
             chat_id=message.chat.id,
-            text="⛔ <b>Kirish cheklangan!</b>\n\nKechirasiz, @SheriktopishBot hozirda yopiq test rejimida. Faqat @id_441 uchun ruxsat berilgan.",
+            text="⛔ <b>Kirish cheklangan!</b>\n\nKechirasiz, bot hozirda yopiq test rejimida.",
             reply_markup=types.ReplyKeyboardRemove()
         )
         return
@@ -196,13 +197,13 @@ def handle_start(message: types.Message):
     except Exception:
         pass
 
-    user_name = message.from_user.first_name or "Foydalanuvchi"
+    user_name = html.escape(message.from_user.first_name or "Foydalanuvchi")
     text = (
         f"Assalomu alaykum, <b>{user_name}</b>! 👋\n\n"
         f"<b>Sherik Topish</b> rasmiy botiga xush kelibsiz.\n\n"
-        f"Xavfsizlik va qulaylik uchun botga to'g'ridan-to'g'ri xabar yozish o'chirilgan. "
-        f"Barcha xizmatlar (e'lon berish, xona qidirish, sherik topish) zamonaviy <b>«📱 Ilova»</b> orqali amalga oshiriladi.\n\n"
-        f"Xizmatdan foydalanish uchun pastdagi <b>«🚀 Ilovani ochish»</b> tugmasini bosing:"
+        f"Bu yerda to'g'ridan-to'g'ri bot ichida e'lon joylashingiz, e'lonlarni ko'rishingiz "
+        f"yoki <b>«🚀 Ilovani ochish»</b> tugmasi orqali Mini Ilovadan foydalanishingiz mumkin.\n\n"
+        f"Pastdagi tugmalardan kerakli bo'limni tanlang:"
     )
     bot.send_message(
         chat_id=message.chat.id,
@@ -211,53 +212,28 @@ def handle_start(message: types.Message):
     )
 
 
-@bot.message_handler(func=lambda message: True, content_types=['text', 'photo', 'video', 'document', 'audio', 'voice', 'location', 'contact', 'sticker'])
-def handle_all_messages_blocked(message: types.Message):
-    """Botga yozishni hammaga (shu jumladan adminga ham) o'chirib qo'yish."""
-    bot.clear_step_handler_by_chat_id(message.chat.id)
-
-    if not is_allowed_user(message.from_user):
-        bot.send_message(
-            chat_id=message.chat.id,
-            text="⛔ <b>Kirish cheklangan!</b>\n\nKechirasiz, @SheriktopishBot hozirda yopiq test rejimida. Faqat @id_441 uchun ruxsat berilgan.",
-            reply_markup=types.ReplyKeyboardRemove()
-        )
-        return
-
-    if message.text and message.text.strip().startswith(('/start', '/menu')):
-        handle_start(message)
-        return
-
-    text = (
-        "🚫 <b>Botga to'g'ridan-to'g'ri xabar yozish o'chirilgan!</b>\n\n"
-        "Sherik topish, barcha e'lonlarni ko'rish va yangi e'lon berish faqat <b>«📱 Ilova»</b> orqali amalga oshiriladi.\n\n"
-        "Iltimos, pastdagi tugmani bosing:"
-    )
-    markup = types.InlineKeyboardMarkup()
-    markup.add(
-        types.InlineKeyboardButton(
-            text="📱 Ilovani ochish",
-            web_app=types.WebAppInfo(url=MINI_APP_URL)
-        )
-    )
-    bot.send_message(
-        chat_id=message.chat.id,
-        text=text,
-        reply_markup=markup
-    )
-
-
 @bot.callback_query_handler(func=lambda call: not is_allowed_user(call.from_user))
 def handle_unauthorized_callback(call: types.CallbackQuery):
-    bot.answer_callback_query(call.id, "⛔ Kirish cheklangan! Bot faqat @id_441 uchun ochiq.", show_alert=True)
+    bot.answer_callback_query(call.id, "⛔ Kirish cheklangan! Bot hozirda yopiq test rejimida.", show_alert=True)
 
 
 @bot.message_handler(commands=['help'])
 def handle_help(message: types.Message):
+    if not is_allowed_user(message.from_user):
+        bot.send_message(message.chat.id, "⛔ Kirish cheklangan! Bot hozirda yopiq test rejimida.")
+        return
+
     text = (
         "ℹ️ <b>Sherik Bot bo'yicha ko'rsatmalar:</b>\n\n"
-        "Barcha xizmatlar, e'lonlar va qidiruv rasmiy <b>«📱 Ilova»</b> orqali amalga oshiriladi.\n\n"
-        "Ilovani ochish uchun pastdagi tugmani bosing:"
+        "• <b>📋 E'lon joylash</b> — Bot ichida bosqichma-bosqich e'lon joylash.\n"
+        "• <b>🔍 E'lonlar</b> — Barcha tasdiqlangan e'lonlarni ko'rish va filterlash.\n"
+        "• <b>👤 Mening e'lonlarim</b> — E'lonlaringizni boshqarish.\n"
+        "• <b>🚀 Ilovani ochish</b> — Mini Ilovani Telegram ichida ochish.\n\n"
+        "Buyruqlar:\n"
+        "/start — Bosh menyu\n"
+        "/new — Yangi e'lon berish\n"
+        "/listings — E'lonlarni ko'rish\n"
+        "/help — Yordam"
     )
     bot.send_message(message.chat.id, text, reply_markup=get_main_menu_keyboard())
 
@@ -339,7 +315,11 @@ POPULAR_UNIVERSITIES = CITY_UNIVERSITIES[1]
 @bot.callback_query_handler(func=lambda call: call.data == "btn_browse_listings")
 @bot.message_handler(commands=['listings'])
 def handle_browse_listings(update):
+    user = update.from_user
     chat_id = update.message.chat.id if isinstance(update, types.CallbackQuery) else update.chat.id
+    if not is_allowed_user(user):
+        bot.send_message(chat_id, "⛔ Kirish cheklangan! Bot hozirda yopiq test rejimida.")
+        return
 
     wait_msg = bot.send_message(chat_id, "🔍 E'lonlar yuklanmoqda...")
     try:
@@ -598,6 +578,9 @@ def init_user_draft(user):
         "address_line": "",
         "capacity": 1,
         "total_residents": 2,
+        "rooms_count": None,
+        "floor": None,
+        "total_floors": None,
         "amenities": [],
         "currency": "USD",
         "selected_metros": [],
@@ -613,6 +596,9 @@ def init_user_draft(user):
 def start_new_listing(update):
     user = update.from_user
     chat_id = update.message.chat.id if isinstance(update, types.CallbackQuery) else update.chat.id
+    if not is_allowed_user(user):
+        bot.send_message(chat_id, "⛔ Kirish cheklangan! Bot hozirda yopiq test rejimida.")
+        return
     init_user_draft(user)
     bot.clear_step_handler_by_chat_id(chat_id)
     render_step_1_type(chat_id, message_id=update.message.message_id if isinstance(update, types.CallbackQuery) else None)
@@ -644,6 +630,10 @@ def handle_listing_type(call: types.CallbackQuery):
 
     listing_type = "have_room" if call.data == "wiz_type_have_room" else "need_room"
     user_drafts[user_id]["listing_type"] = listing_type
+    if listing_type == "need_room":
+        user_drafts[user_id]["rooms_count"] = None
+        user_drafts[user_id]["floor"] = None
+        user_drafts[user_id]["total_floors"] = None
     render_step_2_city(call.message.chat.id, message_id=call.message.message_id)
 
 
@@ -1203,18 +1193,43 @@ def handle_residents_choice(call: types.CallbackQuery):
     if user_id not in user_drafts:
         init_user_draft(call.from_user)
 
+    cap = user_drafts[user_id].get("capacity", 1) or 1
     val_str = call.data.replace("wiz_tot_", "")
     if val_str == "custom":
-        msg = bot.send_message(call.message.chat.id, "✏️ <b>Kvartirada jami yashaydiganlar sonini yozing:</b>\n<i>(Masalan: 3, 5, 8...)</i>")
+        markup = types.InlineKeyboardMarkup(row_width=2)
+        markup.add(
+            types.InlineKeyboardButton("⬅️ Orqaga", callback_data="wiz_back_to_residents_only"),
+            types.InlineKeyboardButton("❌ Bekor qilish", callback_data="cancel_action")
+        )
+        msg = bot.send_message(
+            call.message.chat.id,
+            f"✏️ <b>Kvartirada jami yashaydiganlar sonini yozing:</b>\n<i>(Kamida {cap} kishi)</i>",
+            reply_markup=markup
+        )
         bot.register_next_step_handler(msg, process_custom_residents_step)
         return
 
     try:
-        user_drafts[user_id]["total_residents"] = int(val_str)
+        val = int(val_str)
     except Exception:
-        user_drafts[user_id]["total_residents"] = 2
+        val = max(2, cap)
 
-    render_step_7_amenities(call.message.chat.id, user_id=user_id, message_id=call.message.message_id)
+    if val < cap:
+        try:
+            bot.answer_callback_query(
+                call.id,
+                f"⚠️ Jami yashovchilar soni kerakli sheriklar sonidan ({cap}) kam bo'lishi mumkin emas.",
+                show_alert=True
+            )
+        except Exception:
+            pass
+        return
+
+    user_drafts[user_id]["total_residents"] = val
+    if user_drafts[user_id].get("listing_type") == "have_room":
+        render_step_6d_rooms(call.message.chat.id, user_id=user_id, message_id=call.message.message_id)
+    else:
+        render_step_7_amenities(call.message.chat.id, user_id=user_id, message_id=call.message.message_id)
 
 
 def process_custom_residents_step(message: types.Message):
@@ -1222,16 +1237,314 @@ def process_custom_residents_step(message: types.Message):
     if user_id not in user_drafts:
         return
     text = (message.text or "").strip()
+    if text in ["⬅️ Orqaga", "/back"]:
+        render_step_6c_residents(message.chat.id, user_id=user_id)
+        return
+    if text in ["❌ Bekor qilish", "/cancel"]:
+        handle_cancel_msg(message)
+        return
     digits = "".join(c for c in text if c.isdigit())
-    val = int(digits) if digits else 2
-    user_drafts[user_id]["total_residents"] = max(1, min(val, 100))
-    render_step_7_amenities(message.chat.id, user_id=user_id)
+    cap = user_drafts[user_id].get("capacity", 1) or 1
+    if not digits:
+        msg = bot.send_message(message.chat.id, "❌ Iltimos, butun son kiriting (masalan: 3):")
+        bot.register_next_step_handler(msg, process_custom_residents_step)
+        return
+    val = max(1, min(int(digits), 100))
+    if val < cap:
+        msg = bot.send_message(
+            message.chat.id,
+            f"❌ Umumiy odamlar soni kerakli sheriklar sonidan ({cap}) kam bo'lishi mumkin emas. Qaytadan kiriting:"
+        )
+        bot.register_next_step_handler(msg, process_custom_residents_step)
+        return
+    user_drafts[user_id]["total_residents"] = val
+    if user_drafts[user_id].get("listing_type") == "have_room":
+        render_step_6d_rooms(message.chat.id, user_id=user_id)
+    else:
+        render_step_7_amenities(message.chat.id, user_id=user_id)
 
 
 @bot.callback_query_handler(func=lambda call: call.data == "wiz_back_to_cap")
 def handle_back_to_capacity(call: types.CallbackQuery):
     bot.clear_step_handler_by_chat_id(call.message.chat.id)
     render_step_6b_capacity(call.message.chat.id, user_id=call.from_user.id, message_id=call.message.message_id)
+
+
+@bot.callback_query_handler(func=lambda call: call.data == "wiz_back_to_residents_only")
+def handle_back_to_residents_only(call: types.CallbackQuery):
+    bot.clear_step_handler_by_chat_id(call.message.chat.id)
+    render_step_6c_residents(call.message.chat.id, user_id=call.from_user.id, message_id=call.message.message_id)
+
+
+def render_step_6d_rooms(chat_id, user_id, message_id=None):
+    bot.clear_step_handler_by_chat_id(chat_id)
+    markup = types.InlineKeyboardMarkup(row_width=3)
+    markup.add(
+        types.InlineKeyboardButton("1 xonali", callback_data="wiz_rooms_1"),
+        types.InlineKeyboardButton("2 xonali", callback_data="wiz_rooms_2"),
+        types.InlineKeyboardButton("3 xonali", callback_data="wiz_rooms_3"),
+        types.InlineKeyboardButton("4 xonali", callback_data="wiz_rooms_4"),
+        types.InlineKeyboardButton("5 xonali", callback_data="wiz_rooms_5"),
+        types.InlineKeyboardButton("6+ xonali", callback_data="wiz_rooms_6"),
+        types.InlineKeyboardButton("✏️ Boshqa son", callback_data="wiz_rooms_custom"),
+    )
+    markup.row(
+        types.InlineKeyboardButton("⬅️ Orqaga", callback_data="wiz_back_to_residents_only"),
+        types.InlineKeyboardButton("❌ Bekor qilish", callback_data="cancel_action")
+    )
+
+    text = (
+        "🚪 <b>6D-bosqich:</b> Kvartira / uy necha xonali?\n\n"
+        "<i>Umumiy xonalar sonini tanlang:</i>"
+    )
+    if message_id:
+        try:
+            bot.edit_message_text(chat_id=chat_id, message_id=message_id, text=text, reply_markup=markup)
+            return
+        except Exception:
+            pass
+    bot.send_message(chat_id=chat_id, text=text, reply_markup=markup)
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("wiz_rooms_"))
+def handle_rooms_choice(call: types.CallbackQuery):
+    user_id = call.from_user.id
+    if user_id not in user_drafts:
+        init_user_draft(call.from_user)
+
+    val_str = call.data.replace("wiz_rooms_", "")
+    if val_str == "custom":
+        markup = types.InlineKeyboardMarkup(row_width=2)
+        markup.add(
+            types.InlineKeyboardButton("⬅️ Orqaga", callback_data="wiz_back_to_rooms"),
+            types.InlineKeyboardButton("❌ Bekor qilish", callback_data="cancel_action")
+        )
+        msg = bot.send_message(
+            call.message.chat.id,
+            "✏️ <b>Xonalar sonini raqam bilan yozing:</b>\n<i>(Masalan: 2, 3, 7...)</i>",
+            reply_markup=markup
+        )
+        bot.register_next_step_handler(msg, process_custom_rooms_step)
+        return
+
+    try:
+        val = max(1, min(int(val_str), 50))
+    except Exception:
+        val = 2
+    user_drafts[user_id]["rooms_count"] = val
+    render_step_6e_floor(call.message.chat.id, user_id=user_id, message_id=call.message.message_id)
+
+
+def process_custom_rooms_step(message: types.Message):
+    user_id = message.from_user.id
+    if user_id not in user_drafts:
+        return
+    text = (message.text or "").strip()
+    if text in ["⬅️ Orqaga", "/back"]:
+        render_step_6d_rooms(message.chat.id, user_id=user_id)
+        return
+    if text in ["❌ Bekor qilish", "/cancel"]:
+        handle_cancel_msg(message)
+        return
+    digits = "".join(c for c in text if c.isdigit())
+    if not digits or int(digits) < 1:
+        msg = bot.send_message(message.chat.id, "❌ Iltimos, 1 yoki undan katta butun son kiriting:")
+        bot.register_next_step_handler(msg, process_custom_rooms_step)
+        return
+    user_drafts[user_id]["rooms_count"] = max(1, min(int(digits), 50))
+    render_step_6e_floor(message.chat.id, user_id=user_id)
+
+
+@bot.callback_query_handler(func=lambda call: call.data == "wiz_back_to_rooms")
+def handle_back_to_rooms(call: types.CallbackQuery):
+    bot.clear_step_handler_by_chat_id(call.message.chat.id)
+    render_step_6d_rooms(call.message.chat.id, user_id=call.from_user.id, message_id=call.message.message_id)
+
+
+def render_step_6e_floor(chat_id, user_id, message_id=None):
+    bot.clear_step_handler_by_chat_id(chat_id)
+    markup = types.InlineKeyboardMarkup(row_width=3)
+    markup.add(
+        types.InlineKeyboardButton("1-qavat", callback_data="wiz_floor_1"),
+        types.InlineKeyboardButton("2-qavat", callback_data="wiz_floor_2"),
+        types.InlineKeyboardButton("3-qavat", callback_data="wiz_floor_3"),
+        types.InlineKeyboardButton("4-qavat", callback_data="wiz_floor_4"),
+        types.InlineKeyboardButton("5-qavat", callback_data="wiz_floor_5"),
+        types.InlineKeyboardButton("6-qavat", callback_data="wiz_floor_6"),
+        types.InlineKeyboardButton("7-qavat", callback_data="wiz_floor_7"),
+        types.InlineKeyboardButton("8-qavat", callback_data="wiz_floor_8"),
+        types.InlineKeyboardButton("9-qavat", callback_data="wiz_floor_9"),
+        types.InlineKeyboardButton("✏️ Boshqa qavat", callback_data="wiz_floor_custom"),
+    )
+    markup.row(
+        types.InlineKeyboardButton("⬅️ Orqaga", callback_data="wiz_back_to_rooms"),
+        types.InlineKeyboardButton("❌ Bekor qilish", callback_data="cancel_action")
+    )
+
+    text = (
+        "🏢 <b>6E-bosqich:</b> Kvartira nechanchi qavatda joylashgan?\n\n"
+        "<i>Qavatni tanlang (hovli uy bo'lsa 1-qavatni tanlang):</i>"
+    )
+    if message_id:
+        try:
+            bot.edit_message_text(chat_id=chat_id, message_id=message_id, text=text, reply_markup=markup)
+            return
+        except Exception:
+            pass
+    bot.send_message(chat_id=chat_id, text=text, reply_markup=markup)
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("wiz_floor_"))
+def handle_floor_choice(call: types.CallbackQuery):
+    user_id = call.from_user.id
+    if user_id not in user_drafts:
+        init_user_draft(call.from_user)
+
+    val_str = call.data.replace("wiz_floor_", "")
+    if val_str == "custom":
+        markup = types.InlineKeyboardMarkup(row_width=2)
+        markup.add(
+            types.InlineKeyboardButton("⬅️ Orqaga", callback_data="wiz_back_to_floor"),
+            types.InlineKeyboardButton("❌ Bekor qilish", callback_data="cancel_action")
+        )
+        msg = bot.send_message(
+            call.message.chat.id,
+            "✏️ <b>Qavat raqamini yozing:</b>\n<i>(Masalan: 10, 12...)</i>",
+            reply_markup=markup
+        )
+        bot.register_next_step_handler(msg, process_custom_floor_step)
+        return
+
+    try:
+        val = max(1, min(int(val_str), 100))
+    except Exception:
+        val = 1
+    user_drafts[user_id]["floor"] = val
+    render_step_6f_total_floors(call.message.chat.id, user_id=user_id, message_id=call.message.message_id)
+
+
+def process_custom_floor_step(message: types.Message):
+    user_id = message.from_user.id
+    if user_id not in user_drafts:
+        return
+    text = (message.text or "").strip()
+    if text in ["⬅️ Orqaga", "/back"]:
+        render_step_6e_floor(message.chat.id, user_id=user_id)
+        return
+    if text in ["❌ Bekor qilish", "/cancel"]:
+        handle_cancel_msg(message)
+        return
+    digits = "".join(c for c in text if c.isdigit())
+    if not digits or int(digits) < 1:
+        msg = bot.send_message(message.chat.id, "❌ Iltimos, 1 yoki undan katta qavat raqamini kiriting:")
+        bot.register_next_step_handler(msg, process_custom_floor_step)
+        return
+    user_drafts[user_id]["floor"] = max(1, min(int(digits), 100))
+    render_step_6f_total_floors(message.chat.id, user_id=user_id)
+
+
+@bot.callback_query_handler(func=lambda call: call.data == "wiz_back_to_floor")
+def handle_back_to_floor(call: types.CallbackQuery):
+    bot.clear_step_handler_by_chat_id(call.message.chat.id)
+    render_step_6e_floor(call.message.chat.id, user_id=call.from_user.id, message_id=call.message.message_id)
+
+
+def render_step_6f_total_floors(chat_id, user_id, message_id=None):
+    bot.clear_step_handler_by_chat_id(chat_id)
+    floor_val = user_drafts.get(user_id, {}).get("floor") or 1
+    candidates = sorted({n for n in [floor_val, floor_val + 1, 2, 4, 5, 9, 12, 16] if n >= floor_val})[:8]
+
+    markup = types.InlineKeyboardMarkup(row_width=3)
+    buttons = [types.InlineKeyboardButton(f"{n} qavatli", callback_data=f"wiz_tfloors_{n}") for n in candidates]
+    markup.add(*buttons)
+    markup.add(types.InlineKeyboardButton("✏️ Boshqa son", callback_data="wiz_tfloors_custom"))
+    markup.row(
+        types.InlineKeyboardButton("⬅️ Orqaga", callback_data="wiz_back_to_floor"),
+        types.InlineKeyboardButton("❌ Bekor qilish", callback_data="cancel_action")
+    )
+
+    text = (
+        f"🏗 <b>6F-bosqich:</b> Bino jami necha qavatli?\n\n"
+        f"<i>Tanlangan qavat: <b>{floor_val}-qavat</b>. Bino qavatliligi kamida {floor_val} bo'lishi kerak:</i>"
+    )
+    if message_id:
+        try:
+            bot.edit_message_text(chat_id=chat_id, message_id=message_id, text=text, reply_markup=markup)
+            return
+        except Exception:
+            pass
+    bot.send_message(chat_id=chat_id, text=text, reply_markup=markup)
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("wiz_tfloors_"))
+def handle_total_floors_choice(call: types.CallbackQuery):
+    user_id = call.from_user.id
+    if user_id not in user_drafts:
+        init_user_draft(call.from_user)
+
+    floor_val = user_drafts[user_id].get("floor") or 1
+    val_str = call.data.replace("wiz_tfloors_", "")
+    if val_str == "custom":
+        markup = types.InlineKeyboardMarkup(row_width=2)
+        markup.add(
+            types.InlineKeyboardButton("⬅️ Orqaga", callback_data="wiz_back_to_residents"),
+            types.InlineKeyboardButton("❌ Bekor qilish", callback_data="cancel_action")
+        )
+        msg = bot.send_message(
+            call.message.chat.id,
+            f"✏️ <b>Bino necha qavatli ekanini yozing:</b>\n<i>(Kamida {floor_val})</i>",
+            reply_markup=markup
+        )
+        bot.register_next_step_handler(msg, process_custom_total_floors_step)
+        return
+
+    try:
+        val = int(val_str)
+    except Exception:
+        val = floor_val
+
+    if val < floor_val:
+        try:
+            bot.answer_callback_query(
+                call.id,
+                f"⚠️ Bino qavatliligi tanlangan qavatdan ({floor_val}) kam bo'lishi mumkin emas.",
+                show_alert=True
+            )
+        except Exception:
+            pass
+        return
+
+    user_drafts[user_id]["total_floors"] = val
+    render_step_7_amenities(call.message.chat.id, user_id=user_id, message_id=call.message.message_id)
+
+
+def process_custom_total_floors_step(message: types.Message):
+    user_id = message.from_user.id
+    if user_id not in user_drafts:
+        return
+    text = (message.text or "").strip()
+    if text in ["⬅️ Orqaga", "/back"]:
+        render_step_6f_total_floors(message.chat.id, user_id=user_id)
+        return
+    if text in ["❌ Bekor qilish", "/cancel"]:
+        handle_cancel_msg(message)
+        return
+    digits = "".join(c for c in text if c.isdigit())
+    floor_val = user_drafts[user_id].get("floor") or 1
+    if not digits:
+        msg = bot.send_message(message.chat.id, "❌ Iltimos, butun son kiriting:")
+        bot.register_next_step_handler(msg, process_custom_total_floors_step)
+        return
+    val = max(1, min(int(digits), 150))
+    if val < floor_val:
+        msg = bot.send_message(
+            message.chat.id,
+            f"❌ Bino qavatliligi tanlangan qavatdan ({floor_val}) kam bo'lishi mumkin emas. Qaytadan kiriting:"
+        )
+        bot.register_next_step_handler(msg, process_custom_total_floors_step)
+        return
+    user_drafts[user_id]["total_floors"] = val
+    render_step_7_amenities(message.chat.id, user_id=user_id)
 
 
 # ==================== 7-BOSQICH: JIHOZLAR (AMENITIES) ====================
@@ -1343,7 +1656,11 @@ def handle_back_to_amenities(call: types.CallbackQuery):
 @bot.callback_query_handler(func=lambda call: call.data == "wiz_back_to_residents")
 def handle_back_to_residents(call: types.CallbackQuery):
     bot.clear_step_handler_by_chat_id(call.message.chat.id)
-    render_step_6c_residents(call.message.chat.id, user_id=call.from_user.id, message_id=call.message.message_id)
+    uid = call.from_user.id
+    if user_drafts.get(uid, {}).get("listing_type") == "have_room":
+        render_step_6f_total_floors(call.message.chat.id, user_id=uid, message_id=call.message.message_id)
+    else:
+        render_step_6c_residents(call.message.chat.id, user_id=uid, message_id=call.message.message_id)
 
 
 @bot.callback_query_handler(func=lambda call: call.data == "wiz_back_to_gender")
@@ -1837,6 +2154,18 @@ def render_step_12_confirm(chat_id, user_id, message_id=None):
     photos = draft.get("photo_file_ids", [])
     photos_count = len(photos)
 
+    room_lines = ""
+    if is_have:
+        rc = draft.get("rooms_count")
+        fl = draft.get("floor")
+        tf = draft.get("total_floors")
+        if rc:
+            room_lines += f"🚪 <b>Xonalar soni:</b> {rc} xonali\n"
+        if fl and tf:
+            room_lines += f"🏢 <b>Qavat:</b> {fl} / {tf}\n"
+        elif fl:
+            room_lines += f"🏢 <b>Qavat:</b> {fl}-qavat\n"
+
     summary_card = (
         "📋 <b>E'LONNI TASDIQLASH (12-bosqich)</b>\n\n"
         "<i>E'lon ma'lumotlarini diqqat bilan tekshiring:</i>\n\n"
@@ -1848,6 +2177,7 @@ def render_step_12_confirm(chat_id, user_id, message_id=None):
         f"{gender_line}\n"
         f"👥 <b>Talab qilinadigan sherik:</b> {draft.get('capacity', 1)} nafar\n"
         f"🏠 <b>Kvartirada jami yashovchilar:</b> {draft.get('total_residents', 2)} kishi\n"
+        f"{room_lines}"
         f"🚇 <b>Yaqin metro:</b> {metro_disp}\n"
         f"🎓 <b>Yaqin OTMlar:</b> {unis_disp}\n"
         f"🛋 <b>Qulayliklar:</b> {amenities_disp}\n"
@@ -1948,6 +2278,13 @@ def handle_confirm_save(call: types.CallbackQuery):
             "near_subway": near_subway,
             "nearby_universities": draft.get("nearby_universities", []),
         }
+        if listing_payload["listing_type"] == "have_room":
+            if draft.get("rooms_count"):
+                listing_payload["rooms_count"] = draft["rooms_count"]
+            if draft.get("floor"):
+                listing_payload["floor"] = draft["floor"]
+            if draft.get("total_floors"):
+                listing_payload["total_floors"] = draft["total_floors"]
 
         create_resp = requests.post(f"{API_BASE_URL}/listings/", json=listing_payload, headers=headers, timeout=15)
 
@@ -1960,7 +2297,9 @@ def handle_confirm_save(call: types.CallbackQuery):
             )
             return
 
-        listing_id = create_resp.json().get("id")
+        created_data = create_resp.json()
+        listing_id = created_data.get("id")
+        mod_status = created_data.get("moderation_status", "pending")
 
         # 3. Rasmlarni yuklash (barcha yuklangan rasmlar)
         photo_ids = draft.get("photo_file_ids", [])
@@ -2002,17 +2341,31 @@ def handle_confirm_save(call: types.CallbackQuery):
         metro_disp = listing_payload["near_subway"] if listing_payload["near_subway"] else "Yo'q"
         unis_disp = ", ".join(listing_payload["nearby_universities"]) if listing_payload["nearby_universities"] else "Yo'q"
 
+        if mod_status == "approved":
+            status_line = "📌 <b>Holat:</b> ✅ Faol (sayt va botda ko'rinmoqda)"
+            status_note = "<i>E'loningiz muvaffaqiyatli chop etildi!</i>"
+        else:
+            status_line = "📌 <b>Holat:</b> ⏳ Moderatsiyada (kutilmoqda)"
+            status_note = "<i>Adminlarimiz tekshirib tasdiqlagach, e'lon ilovada va botda hamma uchun ko'rinadi!</i>"
+
+        room_summary_line = ""
+        if listing_payload.get("rooms_count"):
+            room_summary_line += f"🚪 <b>Xonalar:</b> {listing_payload['rooms_count']} xonali\n"
+        if listing_payload.get("floor") and listing_payload.get("total_floors"):
+            room_summary_line += f"🏢 <b>Qavat:</b> {listing_payload['floor']} / {listing_payload['total_floors']}\n"
+
         success_text = (
             f"🎉 <b>E'loningiz muvaffaqiyatli saqlandi!</b>\n\n"
             f"📋 <b>E'lon raqami:</b> #{listing_id}\n"
             f"📍 <b>Joylashuv:</b> {loc_disp}\n"
             f"💰 <b>Narx:</b> {price_disp}\n"
+            f"{room_summary_line}"
             f"🚇 <b>Yaqin metro:</b> {metro_disp}\n"
             f"🎓 <b>Yaqin OTMlar:</b> {unis_disp}\n"
             f"🛋 <b>Jihozlar:</b> {amenities_disp}\n"
             f"📸 <b>Yuklangan rasmlar:</b> {len(photo_ids)} ta\n"
-            f"📌 <b>Holat:</b> ⏳ Moderatsiyada (kutilmoqda)\n\n"
-            f"<i>Adminlarimiz tekshirib tasdiqlagach, e'lon ilovada va botda hamma uchun ko'rinadi!</i>"
+            f"{status_line}\n\n"
+            f"{status_note}"
         )
 
         fin_markup = types.InlineKeyboardMarkup()
@@ -2055,6 +2408,9 @@ def handle_cancel_msg(message: types.Message):
 def handle_my_listings(call: types.CallbackQuery):
     user_id = call.from_user.id
     chat_id = call.message.chat.id
+    if not is_allowed_user(call.from_user):
+        bot.answer_callback_query(call.id, "⛔ Kirish cheklangan! Bot hozirda yopiq test rejimida.", show_alert=True)
+        return
     bot.clear_step_handler_by_chat_id(chat_id)
 
     wait_msg = bot.send_message(chat_id, "⏳ E'lonlaringiz yuklanmoqda...")
@@ -2127,13 +2483,19 @@ def handle_my_listings(call: types.CallbackQuery):
             cap = l.get("capacity", 1)
             tot = l.get("total_residents", 2)
             rej_line = f"\n⚠️ <b>Rad etish sababi:</b> {l.get('rejection_reason')}" if l.get('rejection_reason') else ""
+            room_details = []
+            if l.get("rooms_count"):
+                room_details.append(f"{l['rooms_count']} xona")
+            if l.get("floor") and l.get("total_floors"):
+                room_details.append(f"{l['floor']}/{l['total_floors']}-qavat")
+            room_line = f"\n🚪 <b>Uy:</b> {' • '.join(room_details)}" if room_details else ""
 
             card_text = (
                 f"<b>{l.get('title')}</b>\n\n"
                 f"📌 <b>Turi:</b> {type_icon}\n"
                 f"📍 <b>Joylashuv:</b> {loc_disp}\n"
                 f"💰 <b>Narxi:</b> {price_disp}\n"
-                f"👥 <b>Talab:</b> {cap} nafar sherik | Jami yashovchilar: {tot} kishi\n"
+                f"👥 <b>Talab:</b> {cap} nafar sherik | Jami yashovchilar: {tot} kishi{room_line}\n"
                 f"📊 <b>Holat:</b> {st_text}{rej_line}"
                 f"{metro_line}{unis_line}\n\n"
                 f"🆔 <b>ID:</b> #{lid}"
@@ -2404,6 +2766,24 @@ def handle_help_callback(call: types.CallbackQuery):
     markup = types.InlineKeyboardMarkup()
     markup.add(types.InlineKeyboardButton("⬅️ Bosh menyuga qaytish", callback_data="btn_back_to_menu"))
     bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id, text=text, reply_markup=markup)
+
+
+@bot.message_handler(func=lambda message: True, content_types=['text', 'photo', 'video', 'document', 'audio', 'voice', 'location', 'contact', 'sticker'])
+def handle_fallback_message(message: types.Message):
+    """Faol qadamdan tashqari oddiy xabarlar uchun asosiy menyuni ko'rsatish."""
+    if not is_allowed_user(message.from_user):
+        bot.send_message(
+            chat_id=message.chat.id,
+            text="⛔ <b>Kirish cheklangan!</b>\n\nKechirasiz, bot hozirda yopiq test rejimida.",
+            reply_markup=types.ReplyKeyboardRemove()
+        )
+        return
+
+    bot.send_message(
+        chat_id=message.chat.id,
+        text="📌 Bo'limni tanlash uchun pastdagi tugmalardan foydalaning yoki /new buyrug'i orqali e'lon joylang:",
+        reply_markup=get_main_menu_keyboard()
+    )
 
 
 if __name__ == "__main__":
