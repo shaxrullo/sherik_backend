@@ -324,11 +324,46 @@ def is_allowed_user(user):
     return uname == test_id
 
 
-def _build_registration_keyboard():
+def _build_registration_keyboard(allow_skip=True):
     reg_markup = types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True)
     reg_markup.add(types.KeyboardButton("📱 Telefon raqamimni yuborish", request_contact=True))
-    reg_markup.add(types.KeyboardButton("⏭️ Keyinroq kiritish"))
+    reg_markup.add(types.KeyboardButton("⏭️ Keyinroq kiritish" if allow_skip else "❌ Bekor qilish"))
     return reg_markup
+
+
+def _prompt_phone_registration(chat_id, tg_user, next_action=None, allow_skip=True, heading=None):
+    user_name = html.escape(getattr(tg_user, "first_name", None) or "Foydalanuvchi")
+    title = heading or (
+        f"Assalomu alaykum, <b>{user_name}</b>! 👋\n\n"
+        f"<b>Sherik Topish</b> botida ro'yxatdan o'tish:"
+    )
+    text = (
+        f"{title}\n\n"
+        f"Davom etish uchun, iltimos, pastdagi <b>«📱 Telefon raqamimni yuborish»</b> "
+        f"tugmasini bosing yoki raqamingizni yozing (+998901234567):"
+    )
+    msg = bot.send_message(
+        chat_id=chat_id,
+        text=text,
+        reply_markup=_build_registration_keyboard(allow_skip=allow_skip),
+    )
+    bot.register_next_step_handler(msg, process_start_registration, next_action, allow_skip)
+
+
+def _ensure_bot_registered(chat_id, tg_user, next_action=None, prompt_heading=None):
+    """Foydalanuvchi telefon raqami bilan ro'yxatdan o'tganligini tekshiradi."""
+    db_user = _get_or_create_bot_user(tg_user)
+    phone = (getattr(db_user, "phone_number", "") or "").strip()
+    if not phone:
+        _prompt_phone_registration(
+            chat_id,
+            tg_user,
+            next_action=next_action,
+            allow_skip=False,
+            heading=prompt_heading,
+        )
+        return None
+    return db_user
 
 
 @bot.message_handler(commands=['start', 'menu'])
@@ -367,25 +402,10 @@ def handle_start(message: types.Message):
         return
 
     phone = getattr(db_user, "phone_number", "") or ""
-    if not phone:
-        text = (
-            f"Assalomu alaykum, <b>{user_name}</b>! 👋\n\n"
-            f"<b>Sherik Topish</b> rasmiy botiga xush kelibsiz!\n\n"
-            f"Xizmatdan to'liq foydalanish, e'lonlar joylashtirish va Ilovadan foydalanish uchun, iltimos, <b>ro'yxatdan o'ting</b>.\n\n"
-            f"Buning uchun pastdagi <b>«📱 Telefon raqamimni yuborish»</b> tugmasini bosing:"
-        )
-        msg = bot.send_message(
-            chat_id=message.chat.id,
-            text=text,
-            reply_markup=_build_registration_keyboard()
-        )
-        bot.register_next_step_handler(msg, process_start_registration)
-        return
-
+    account_line = f"\nHisobingiz: 📱 <b>{html.escape(phone)}</b>" if phone else ""
     text = (
         f"Assalomu alaykum, <b>{user_name}</b>! 👋\n\n"
-        f"<b>Sherik Topish</b> rasmiy botiga xush kelibsiz.\n"
-        f"Hisobingiz: 📱 <b>{html.escape(phone)}</b>\n\n"
+        f"<b>Sherik Topish</b> rasmiy botiga xush kelibsiz.{account_line}\n\n"
         f"Pastdagi tugmalar orqali kerakli bo'limni tanlang:"
     )
     bot.send_message(
@@ -416,17 +436,10 @@ def handle_restart_registration(message: types.Message):
         )
         return
 
-    user_name = html.escape(message.from_user.first_name or "Foydalanuvchi")
-    text = (
-        f"Assalomu alaykum, <b>{user_name}</b>! 👋\n\n"
-        f"<b>Sherik Topish</b> botida ro'yxatdan o'tish:\n\n"
-        f"Iltimos, pastdagi <b>«📱 Telefon raqamimni yuborish»</b> tugmasini bosing:"
-    )
-    msg = bot.send_message(chat_id=message.chat.id, text=text, reply_markup=_build_registration_keyboard())
-    bot.register_next_step_handler(msg, process_start_registration)
+    _prompt_phone_registration(message.chat.id, message.from_user, next_action=None, allow_skip=True)
 
 
-def process_start_registration(message: types.Message):
+def process_start_registration(message: types.Message, next_action=None, allow_skip=True):
     user_name = html.escape(message.from_user.first_name or "Foydalanuvchi")
     phone = None
 
@@ -450,7 +463,7 @@ def process_start_registration(message: types.Message):
         if text.startswith('/help'):
             handle_help(message)
             return
-        if text in ["⏭️ Keyinroq kiritish", "/skip"]:
+        if text in ["⏭️ Keyinroq kiritish", "/skip", "❌ Bekor qilish", "/cancel"]:
             bot.send_message(
                 message.chat.id,
                 "Tushunarli. Asosiy menyu:",
@@ -470,13 +483,13 @@ def process_start_registration(message: types.Message):
         msg = bot.send_message(
             message.chat.id,
             "❌ Iltimos, ro'yxatdan o'tish uchun pastdagi <b>«📱 Telefon raqamimni yuborish»</b> tugmasini bosing yoki raqamingizni to'liq yozing (+998901234567):",
-            reply_markup=_build_registration_keyboard()
+            reply_markup=_build_registration_keyboard(allow_skip=allow_skip)
         )
-        bot.register_next_step_handler(msg, process_start_registration)
+        bot.register_next_step_handler(msg, process_start_registration, next_action, allow_skip)
         return
 
     try:
-        _get_or_create_bot_user(message.from_user, phone_number=phone)
+        db_user = _get_or_create_bot_user(message.from_user, phone_number=phone)
     except PermissionError as auth_err:
         bot.send_message(
             message.chat.id,
@@ -488,15 +501,19 @@ def process_start_registration(message: types.Message):
     bot.send_message(
         message.chat.id,
         f"✅ <b>Tabriklaymiz, {user_name}!</b>\n"
-        f"Telefon raqamingiz tasdiqlandi va siz muvaffaqiyatli ro'yxatdan o'tdingiz! 🎉\n\n"
-        f"Endi bemalol e'lonlar joylashtirishingiz va Ilovadan foydalanishingiz mumkin.",
+        f"Telefon raqamingiz tasdiqlandi va siz muvaffaqiyatli ro'yxatdan o'tdingiz! 🎉",
         reply_markup=types.ReplyKeyboardRemove()
     )
-    bot.send_message(
-        message.chat.id,
-        "Pastdagi tugmalar orqali kerakli bo'limni tanlang:",
-        reply_markup=get_main_menu_keyboard()
-    )
+    if next_action == "new_listing":
+        _begin_new_listing(message.chat.id, message.from_user)
+    elif next_action == "my_listings":
+        _show_my_listings(message.chat.id, message.from_user, db_user=db_user)
+    else:
+        bot.send_message(
+            message.chat.id,
+            "Pastdagi tugmalar orqali kerakli bo'limni tanlang:",
+            reply_markup=get_main_menu_keyboard()
+        )
 
 
 @bot.callback_query_handler(func=lambda call: not is_allowed_user(call.from_user))
@@ -793,6 +810,12 @@ def init_user_draft(user):
     return user_drafts[user_id]
 
 
+def _begin_new_listing(chat_id, user, message_id=None):
+    init_user_draft(user)
+    bot.clear_step_handler_by_chat_id(chat_id)
+    render_step_1_type(chat_id, message_id=message_id)
+
+
 @bot.callback_query_handler(func=lambda call: call.data == "btn_new_listing")
 @bot.message_handler(commands=['new'])
 def start_new_listing(update):
@@ -802,9 +825,22 @@ def start_new_listing(update):
     if not is_allowed_user(user):
         bot.send_message(chat_id, "⛔ Kirish cheklangan! Bot hozirda yopiq test rejimida.")
         return
-    init_user_draft(user)
+
     bot.clear_step_handler_by_chat_id(chat_id)
-    render_step_1_type(chat_id, message_id=msg.message_id if msg is not None else None)
+    try:
+        db_user = _ensure_bot_registered(
+            chat_id,
+            user,
+            next_action="new_listing",
+            prompt_heading="📋 <b>E'lon joylash</b> uchun avval telefon raqamingiz bilan ro'yxatdan o'ting:",
+        )
+    except PermissionError as auth_err:
+        bot.send_message(chat_id, f"⛔ <b>Kirish cheklangan!</b>\n\n{html.escape(str(auth_err))}", reply_markup=types.ReplyKeyboardRemove())
+        return
+    if not db_user:
+        return
+
+    _begin_new_listing(chat_id, user, message_id=msg.message_id if msg is not None else None)
 
 
 def render_step_1_type(chat_id, message_id=None):
@@ -2613,13 +2649,29 @@ def handle_cancel_msg(message: types.Message):
 
 @bot.callback_query_handler(func=lambda call: call.data == "btn_my_listings")
 def handle_my_listings(call: types.CallbackQuery):
-    user_id = call.from_user.id
     chat_id = call.message.chat.id
     if not is_allowed_user(call.from_user):
         bot.answer_callback_query(call.id, "⛔ Kirish cheklangan! Bot hozirda yopiq test rejimida.", show_alert=True)
         return
     bot.clear_step_handler_by_chat_id(chat_id)
 
+    try:
+        db_user = _ensure_bot_registered(
+            chat_id,
+            call.from_user,
+            next_action="my_listings",
+            prompt_heading="👤 <b>Mening e'lonlarim</b> bo'limiga kirish uchun avval telefon raqamingiz bilan ro'yxatdan o'ting:",
+        )
+    except PermissionError as auth_err:
+        bot.send_message(chat_id, f"⛔ <b>Kirish cheklangan!</b>\n\n{html.escape(str(auth_err))}", reply_markup=types.ReplyKeyboardRemove())
+        return
+    if not db_user:
+        return
+
+    _show_my_listings(chat_id, call.from_user, db_user=db_user)
+
+
+def _show_my_listings(chat_id, tg_user, db_user=None):
     wait_msg = bot.send_message(chat_id, "⏳ E'lonlaringiz yuklanmoqda...")
 
     try:
@@ -2627,7 +2679,7 @@ def handle_my_listings(call: types.CallbackQuery):
         from listings.services import get_user_listings_queryset
 
         try:
-            user = _get_or_create_bot_user(call.from_user)
+            user = db_user or _get_or_create_bot_user(tg_user)
         except PermissionError as auth_err:
             safe_delete_message(chat_id, wait_msg.message_id)
             bot.send_message(chat_id, f"❌ Tizimga ulanishda xatolik: {html.escape(str(auth_err))}", reply_markup=get_main_menu_keyboard())

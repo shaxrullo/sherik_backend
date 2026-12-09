@@ -498,6 +498,7 @@ class TelegramBotORMHandlersTests(TestCase):
             email=f'tg_{uid}@sherik.uz',
             password='StrongPassword123!',
             first_name='Egasi',
+            phone_number='+998901234567',
             is_verified=False,
             is_active=True,
         )
@@ -537,7 +538,7 @@ class TelegramBotORMHandlersTests(TestCase):
         self.assertNotIn('Mening bot elonim', after_texts)
         self.assertIn('mavjud emas', after_texts)
 
-    def test_start_unregistered_prompts_phone_and_contact_saves_and_shows_menu(self):
+    def test_start_opens_menu_without_blocking_and_new_listing_prompts_registration(self):
         from telegram_bot import bot as tg_bot
 
         uid = 60606060
@@ -553,9 +554,18 @@ class TelegramBotORMHandlersTests(TestCase):
              patch.object(tg_bot.bot, 'send_message', return_value=SimpleNamespace(message_id=70)) as mock_send:
             tg_bot.handle_start(start_msg)
 
-        prompt_text = mock_send.call_args.kwargs['text']
-        self.assertIn("ro'yxatdan o'ting", prompt_text)
-        self.assertEqual(mock_reg_step.call_count, 1)
+        welcome_text = mock_send.call_args.kwargs['text']
+        self.assertIn('Sherik Topish', welcome_text)
+        self.assertEqual(mock_reg_step.call_count, 0)
+
+        new_call = self._make_call(tg_user, 'btn_new_listing', message_id=71)
+        with patch.object(tg_bot.bot, 'register_next_step_handler') as mock_new_step, \
+             patch.object(tg_bot.bot, 'send_message', return_value=SimpleNamespace(message_id=72)) as mock_new_prompt:
+            tg_bot.start_new_listing(new_call)
+
+        self.assertIn("ro'yxatdan o'ting", mock_new_prompt.call_args.kwargs['text'])
+        self.assertEqual(mock_new_step.call_count, 1)
+        self.assertEqual(mock_new_step.call_args.args[2], 'new_listing')
 
         contact_msg = SimpleNamespace(
             chat=SimpleNamespace(id=uid),
@@ -564,11 +574,13 @@ class TelegramBotORMHandlersTests(TestCase):
             text=None,
         )
         with patch.object(tg_bot.bot, 'send_message') as mock_after_reg:
-            tg_bot.process_start_registration(contact_msg)
+            tg_bot.process_start_registration(contact_msg, next_action='new_listing', allow_skip=False)
 
         db_user = User.objects.get(email=f'tg_{uid}@sherik.uz')
         self.assertEqual(db_user.phone_number, '+998901234567')
-        self.assertIn('Tabriklaymiz', mock_after_reg.call_args_list[0].args[1])
+        joined = "\n".join(str(c.kwargs.get('text') if 'text' in c.kwargs else c.args[1]) for c in mock_after_reg.call_args_list)
+        self.assertIn('Tabriklaymiz', joined)
+        self.assertIn("1-bosqich", joined)
 
         with patch.object(tg_bot.bot, 'set_chat_menu_button'), \
              patch.object(tg_bot.bot, 'send_message') as mock_registered_start:
@@ -576,6 +588,53 @@ class TelegramBotORMHandlersTests(TestCase):
 
         self.assertIn('Hisobingiz:', mock_registered_start.call_args.kwargs['text'])
         self.assertIn('+998901234567', mock_registered_start.call_args.kwargs['text'])
+
+    def test_my_listings_unregistered_prompts_phone_then_shows_listings(self):
+        from telegram_bot import bot as tg_bot
+
+        uid = 61616161
+        db_user = User.objects.create_user(
+            email=f'tg_{uid}@sherik.uz',
+            password='StrongPassword123!',
+            first_name='Kamol',
+            phone_number='',
+            is_active=True,
+        )
+        Listing.objects.create(
+            author=db_user,
+            title='Kamol e-loni',
+            description='Qulay xona Toshkentda',
+            listing_type='have_room',
+            city=self.city,
+            price=140,
+            currency='USD',
+        )
+        tg_user = self._make_tg_user(uid, first_name='Kamol', username='kamol_reg')
+        call = self._make_call(tg_user, 'btn_my_listings', message_id=80)
+
+        with patch.object(tg_bot.bot, 'register_next_step_handler') as mock_step, \
+             patch.object(tg_bot.bot, 'send_message', return_value=SimpleNamespace(message_id=81)) as mock_prompt:
+            tg_bot.handle_my_listings(call)
+
+        self.assertIn("ro'yxatdan o'ting", mock_prompt.call_args.kwargs['text'])
+        self.assertEqual(mock_step.call_count, 1)
+        self.assertEqual(mock_step.call_args.args[2], 'my_listings')
+
+        contact_msg = SimpleNamespace(
+            chat=SimpleNamespace(id=uid),
+            from_user=tg_user,
+            contact=SimpleNamespace(phone_number='+998901119988'),
+            text=None,
+        )
+        with patch.object(tg_bot.bot, 'send_message', return_value=SimpleNamespace(message_id=82)) as mock_after, \
+             patch.object(tg_bot.bot, 'delete_message'):
+            tg_bot.process_start_registration(contact_msg, next_action='my_listings', allow_skip=False)
+
+        db_user.refresh_from_db()
+        self.assertEqual(db_user.phone_number, '+998901119988')
+        joined = "\n".join(str(c.kwargs.get('text') if 'text' in c.kwargs else c.args[1]) for c in mock_after.call_args_list)
+        self.assertIn('Tabriklaymiz', joined)
+        self.assertIn('Kamol e-loni', joined)
 
     def test_register_command_resets_phone_and_prompts_registration(self):
         from telegram_bot import bot as tg_bot
