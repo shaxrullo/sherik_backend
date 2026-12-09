@@ -58,6 +58,8 @@ class TelegramWebhookThrottle(BaseThrottle):
         
         # Cache'dan so'rovlar soni va vaqtni olish
         throttle_data = cache.get(cache_key, {'count': 0, 'timestamp': time.time()})
+        if not isinstance(throttle_data, dict) or 'timestamp' not in throttle_data:
+            throttle_data = {'count': 0, 'timestamp': time.time()}
         now = time.time()
         
         # Agar vaqt oynasi tugagan bo'lsa, hisobni reset qilish

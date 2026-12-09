@@ -55,24 +55,33 @@ _SEEN_UPDATES_LOCK = threading.Lock()
 _UPDATE_DEDUP_TTL = 300
 
 
+def _mark_update_seen_in_memory(update_id) -> bool:
+    now = time.monotonic()
+    with _SEEN_UPDATES_LOCK:
+        expired = [k for k, exp in _SEEN_UPDATES_FALLBACK.items() if exp <= now]
+        for k in expired:
+            _SEEN_UPDATES_FALLBACK.pop(k, None)
+        if update_id in _SEEN_UPDATES_FALLBACK:
+            return False
+        _SEEN_UPDATES_FALLBACK[update_id] = now + _UPDATE_DEDUP_TTL
+        return True
+
+
 def _mark_update_seen(update_id) -> bool:
     """Takroriy update_id ni aniqlaydi; birinchi marta bo'lsa True qaytaradi."""
     if update_id is None:
         return True
     cache_key = f"tg_webhook_update:{update_id}"
     try:
-        return bool(cache.add(cache_key, 1, timeout=_UPDATE_DEDUP_TTL))
+        if cache.add(cache_key, 1, timeout=_UPDATE_DEDUP_TTL):
+            return True
+        # django_redis IGNORE_EXCEPTIONS=True bo'lganda Redis ishlamasa cache.add False/None qaytaradi,
+        # lekin cache.get ham None beradi — bu holatda in-memory fallback ishlatiladi.
+        if cache.get(cache_key) is not None:
+            return False
     except Exception as exc:
         logger.warning(f"Webhook kesh xatosi (fallback ishlatilmoqda): {exc}")
-        now = time.monotonic()
-        with _SEEN_UPDATES_LOCK:
-            expired = [k for k, exp in _SEEN_UPDATES_FALLBACK.items() if exp <= now]
-            for k in expired:
-                _SEEN_UPDATES_FALLBACK.pop(k, None)
-            if update_id in _SEEN_UPDATES_FALLBACK:
-                return False
-            _SEEN_UPDATES_FALLBACK[update_id] = now + _UPDATE_DEDUP_TTL
-            return True
+    return _mark_update_seen_in_memory(update_id)
 
 
 @method_decorator(csrf_exempt, name='dispatch')

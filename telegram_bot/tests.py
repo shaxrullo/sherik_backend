@@ -159,7 +159,9 @@ class TelegramWebhookDeduplicationTests(TestCase):
     """Webhook takroriy update_id va DB ulanishlarini yopish testlari."""
 
     def setUp(self):
+        from telegram_bot import views as tg_views
         cache.clear()
+        tg_views._SEEN_UPDATES_FALLBACK.clear()
         self.client = APIClient()
         self.webhook_url = reverse('telegram-webhook')
         self.valid_secret = os.environ.get('TELEGRAM_WEBHOOK_SECRET', 'sherik_secure_bot_token_2026_webhook')
@@ -216,6 +218,42 @@ class TelegramWebhookDeduplicationTests(TestCase):
                 )
                 self.assertEqual(res.status_code, 200)
         self.assertEqual(mock_process.call_count, 2)
+
+    def test_unavailable_cache_with_ignore_exceptions_falls_back_and_processes_start(self):
+        """Redis ishlamay cache.add False va cache.get None qaytarsa ham /start bajariladi va dublikat o'tkaziladi."""
+        from telegram_bot import bot as tg_bot
+
+        start_update = {
+            'update_id': 987654324,
+            'message': {
+                'message_id': 501,
+                'date': int(time.time()),
+                'chat': {'id': 7003, 'type': 'private'},
+                'from': {'id': 7003, 'is_bot': False, 'first_name': 'Hasan'},
+                'text': '/start',
+            }
+        }
+        with patch('telegram_bot.views.cache.add', return_value=False), \
+             patch('telegram_bot.views.cache.get', return_value=None), \
+             patch.object(tg_bot.bot, 'set_chat_menu_button'), \
+             patch.object(tg_bot.bot, 'send_message') as mock_send:
+            res1 = self.client.post(
+                self.webhook_url,
+                data=json.dumps(start_update),
+                content_type='application/json',
+                HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=self.valid_secret,
+            )
+            res2 = self.client.post(
+                self.webhook_url,
+                data=json.dumps(start_update),
+                content_type='application/json',
+                HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=self.valid_secret,
+            )
+
+        self.assertEqual(res1.status_code, 200)
+        self.assertEqual(res2.status_code, 200)
+        self.assertEqual(mock_send.call_count, 1)
+        self.assertIn('Sherik Topish', mock_send.call_args.kwargs['text'])
 
 
 class TelegramBotORMHandlersTests(TestCase):
