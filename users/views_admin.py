@@ -1,6 +1,3 @@
-from datetime import timedelta
-from django.db import transaction
-from django.utils import timezone
 from django.db.models import Count, Q
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -8,10 +5,15 @@ from rest_framework import permissions, status, serializers
 from drf_spectacular.utils import extend_schema, OpenApiResponse
 
 from users.models import User, City, District, AdminAction
-from users.telegram_notify import (
-    notify_listing_approved,
-    notify_listing_rejected,
-    notify_user_blocked,
+from users.admin_service import (
+    record_admin_action,
+    get_admin_platform_stats,
+    approve_listing_as_admin,
+    reject_listing_as_admin,
+    delete_listing_as_admin,
+    toggle_user_verify_as_admin,
+    toggle_user_block_as_admin,
+    update_report_status_as_admin,
 )
 from listings.models import Listing
 from reports.models import Report
@@ -167,19 +169,6 @@ class AdminActionSerializer(serializers.ModelSerializer):
 
 # --- HELPERS ---
 
-def record_admin_action(admin_user, action: str, target_type: str, target_id: int, reason: str | None = None):
-    """Har bir admin amalini AdminAction jadvaliga yozadi."""
-    clean_reason = reason.strip() if isinstance(reason, str) else reason
-    if clean_reason == "":
-        clean_reason = None
-    return AdminAction.objects.create(
-        admin=admin_user if getattr(admin_user, 'is_authenticated', False) else None,
-        action=action,
-        target_type=target_type,
-        target_id=target_id,
-        reason=clean_reason,
-    )
-
 def paginate_queryset(qs, request, default_limit=20, max_limit=100):
     """So'rov parametrlaridan limit/offset ajratib querysetni sahifalaydi."""
     try:
@@ -206,37 +195,7 @@ class AdminStatsView(APIView):
     permission_classes = [permissions.IsAdminUser]
 
     def get(self, request):
-        now = timezone.now()
-        seven_days_ago = now - timedelta(days=7)
-        not_deleted = Listing.objects.filter(deleted_at__isnull=True)
-
-        listings_by_city = list(
-            not_deleted.values('city__name')
-            .annotate(count=Count('id'))
-            .order_by('-count')
-        )
-
-        return Response({
-            'total_users': User.objects.count(),
-            'verified_users': User.objects.filter(is_verified=True).count(),
-            'blocked_users': User.objects.filter(is_active=False).count(),
-            'active_listings': not_deleted.filter(
-                status=Listing.Status.ACTIVE,
-                moderation_status=Listing.ModerationStatus.APPROVED,
-            ).count(),
-            'pending_listings': not_deleted.filter(
-                moderation_status=Listing.ModerationStatus.PENDING,
-            ).count(),
-            'rejected_listings': not_deleted.filter(
-                moderation_status=Listing.ModerationStatus.REJECTED,
-            ).count(),
-            'deleted_listings': Listing.objects.filter(deleted_at__isnull=False).count(),
-            'new_reports': Report.objects.filter(status=Report.Status.NEW).count(),
-            'in_review_reports': Report.objects.filter(status=Report.Status.IN_REVIEW).count(),
-            'last_7_days_listings': not_deleted.filter(created_at__gte=seven_days_ago).count(),
-            'last_7_days_users': User.objects.filter(date_joined__gte=seven_days_ago).count(),
-            'listings_by_city': listings_by_city,
-        })
+        return Response(get_admin_platform_stats())
 
 
 @extend_schema(tags=['Admin Moderatsiya'], summary="E'lonlar ro'yxati (Moderatsiya uchun)")
@@ -283,21 +242,9 @@ class AdminListingApproveView(APIView):
     permission_classes = [permissions.IsAdminUser]
 
     def post(self, request, pk):
-        try:
-            listing = Listing.objects.select_related('author').get(pk=pk)
-        except Listing.DoesNotExist:
-            return Response({'error': "E'lon topilmadi"}, status=status.HTTP_404_NOT_FOUND)
-
-        if listing.deleted_at is not None:
-            return Response({'error': "O'chirilgan e'lonni tasdiqlab bo'lmaydi"}, status=status.HTTP_400_BAD_REQUEST)
-
-        with transaction.atomic():
-            listing.moderation_status = Listing.ModerationStatus.APPROVED
-            listing.status = Listing.Status.ACTIVE
-            listing.rejection_reason = ''
-            listing.save(update_fields=['moderation_status', 'status', 'rejection_reason', 'updated_at'])
-            record_admin_action(request.user, AdminAction.ActionType.APPROVE, 'listing', listing.id)
-            notify_listing_approved(listing)
+        listing, err = approve_listing_as_admin(request.user, pk)
+        if err:
+            return Response({'error': err[0]}, status=err[1])
 
         return Response({
             'message': "E'lon muvaffaqiyatli tasdiqlandi",
@@ -310,21 +257,10 @@ class AdminListingRejectView(APIView):
     permission_classes = [permissions.IsAdminUser]
 
     def post(self, request, pk):
-        try:
-            listing = Listing.objects.select_related('author').get(pk=pk)
-        except Listing.DoesNotExist:
-            return Response({'error': "E'lon topilmadi"}, status=status.HTTP_404_NOT_FOUND)
-
-        if listing.deleted_at is not None:
-            return Response({'error': "O'chirilgan e'lonni rad etib bo'lmaydi"}, status=status.HTTP_400_BAD_REQUEST)
-
-        reason = request.data.get('reason', '').strip()
-        with transaction.atomic():
-            listing.moderation_status = Listing.ModerationStatus.REJECTED
-            listing.rejection_reason = reason
-            listing.save(update_fields=['moderation_status', 'rejection_reason', 'updated_at'])
-            record_admin_action(request.user, AdminAction.ActionType.REJECT, 'listing', listing.id, reason=reason)
-            notify_listing_rejected(listing, reason)
+        reason = request.data.get('reason', '')
+        listing, err = reject_listing_as_admin(request.user, pk, reason=reason)
+        if err:
+            return Response({'error': err[0]}, status=err[1])
 
         return Response({
             'message': "E'lon rad etildi",
@@ -337,19 +273,10 @@ class AdminListingDeleteView(APIView):
     permission_classes = [permissions.IsAdminUser]
 
     def delete(self, request, pk):
-        try:
-            listing = Listing.objects.get(pk=pk)
-        except Listing.DoesNotExist:
-            return Response({'error': "E'lon topilmadi"}, status=status.HTTP_404_NOT_FOUND)
+        listing, err = delete_listing_as_admin(request.user, pk)
+        if err:
+            return Response({'error': err[0]}, status=err[1])
 
-        if listing.deleted_at is not None:
-            return Response({'error': "E'lon allaqachon o'chirilgan"}, status=status.HTTP_400_BAD_REQUEST)
-
-        with transaction.atomic():
-            listing.deleted_at = timezone.now()
-            listing.status = Listing.Status.CLOSED
-            listing.save(update_fields=['deleted_at', 'status', 'updated_at'])
-            record_admin_action(request.user, AdminAction.ActionType.DELETE, 'listing', listing.id)
         return Response({
             'message': "E'lon muvaffaqiyatli o'chirildi",
             'deleted_at': listing.deleted_at,
@@ -398,16 +325,9 @@ class AdminUserToggleVerifyView(APIView):
     permission_classes = [permissions.IsAdminUser]
 
     def post(self, request, pk):
-        try:
-            user = User.objects.get(pk=pk)
-        except User.DoesNotExist:
-            return Response({'error': "Foydalanuvchi topilmadi"}, status=status.HTTP_404_NOT_FOUND)
-
-        with transaction.atomic():
-            user.is_verified = not user.is_verified
-            user.save(update_fields=['is_verified'])
-            action_type = AdminAction.ActionType.VERIFY if user.is_verified else AdminAction.ActionType.UNVERIFY
-            record_admin_action(request.user, action_type, 'user', user.id)
+        user, err = toggle_user_verify_as_admin(request.user, pk)
+        if err:
+            return Response({'error': err[0]}, status=err[1])
 
         return Response({
             'message': f"Foydalanuvchi {'tasdiqlandi' if user.is_verified else 'tasdiqlanmagan holatga o‘tkazildi'}",
@@ -420,21 +340,9 @@ class AdminUserToggleBlockView(APIView):
     permission_classes = [permissions.IsAdminUser]
 
     def post(self, request, pk):
-        try:
-            user = User.objects.get(pk=pk)
-        except User.DoesNotExist:
-            return Response({'error': "Foydalanuvchi topilmadi"}, status=status.HTTP_404_NOT_FOUND)
-
-        if user.is_superuser:
-            return Response({'error': "Superadminga ta'sir o'tkazib bo'lmaydi"}, status=status.HTTP_400_BAD_REQUEST)
-
-        with transaction.atomic():
-            user.is_active = not user.is_active
-            user.save(update_fields=['is_active'])
-            action_type = AdminAction.ActionType.UNBLOCK if user.is_active else AdminAction.ActionType.BLOCK
-            record_admin_action(request.user, action_type, 'user', user.id)
-            if not user.is_active:
-                notify_user_blocked(user)
+        user, err = toggle_user_block_as_admin(request.user, pk)
+        if err:
+            return Response({'error': err[0]}, status=err[1])
 
         return Response({
             'message': f"Foydalanuvchi {'faollashtirildi' if user.is_active else 'bloklandi'}",
@@ -480,23 +388,16 @@ class AdminReportUpdateStatusView(APIView):
     permission_classes = [permissions.IsAdminUser]
 
     def post(self, request, pk):
-        try:
-            report = Report.objects.get(pk=pk)
-        except Report.DoesNotExist:
-            return Response({'error': "Shikoyat topilmadi"}, status=status.HTTP_404_NOT_FOUND)
-
         new_status = request.data.get('status')
-        if new_status not in [Report.Status.NEW, Report.Status.IN_REVIEW, Report.Status.RESOLVED, Report.Status.DISMISSED]:
-            return Response({'error': "Noto'g'ri status"}, status=status.HTTP_400_BAD_REQUEST)
-
-        with transaction.atomic():
-            report.status = new_status
-            if 'admin_notes' in request.data:
-                report.moderator_notes = request.data['admin_notes']
-            report.save(update_fields=['status', 'moderator_notes'])
-            notes = request.data.get('admin_notes') or ''
-            reason_text = f"{new_status}: {notes}" if notes else new_status
-            record_admin_action(request.user, AdminAction.ActionType.REPORT_STATUS, 'report', report.id, reason=reason_text)
+        admin_notes = request.data.get('admin_notes') if 'admin_notes' in request.data else None
+        report, err = update_report_status_as_admin(
+            request.user,
+            pk,
+            new_status=new_status,
+            admin_notes=admin_notes,
+        )
+        if err:
+            return Response({'error': err[0]}, status=err[1])
 
         return Response({
             'message': "Shikoyat holati yangilandi",

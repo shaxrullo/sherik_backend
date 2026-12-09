@@ -275,7 +275,31 @@ def auto_answer_callback(bot_instance, call):
         pass
 
 
-def get_main_menu_keyboard():
+def _is_bot_admin(tg_user, db_user=None) -> bool:
+    """Foydalanuvchi botda admin/moderator huquqiga ega ekanligini tekshiradi."""
+    if db_user is not None and (
+        getattr(db_user, "is_staff", False) or getattr(db_user, "is_superuser", False)
+    ):
+        return True
+    admin_tg_id = (os.environ.get("ADMIN_TELEGRAM_ID") or "").strip()
+    if admin_tg_id and tg_user is not None:
+        uid = str(getattr(tg_user, "id", "") or "").strip()
+        if uid and uid == admin_tg_id:
+            return True
+    return False
+
+
+def _get_menu_markup_for_user(tg_user, db_user=None):
+    is_admin = False
+    try:
+        resolved_user = db_user if db_user is not None else _get_or_create_bot_user(tg_user)
+        is_admin = _is_bot_admin(tg_user, db_user=resolved_user)
+    except Exception:
+        is_admin = _is_bot_admin(tg_user)
+    return get_main_menu_keyboard(is_admin=is_admin)
+
+
+def get_main_menu_keyboard(is_admin: bool = False):
     markup = types.InlineKeyboardMarkup(row_width=2)
     btn_webapp = types.InlineKeyboardButton(
         text="🚀 Ilovani ochish",
@@ -299,6 +323,8 @@ def get_main_menu_keyboard():
     )
 
     markup.add(btn_webapp)
+    if is_admin:
+        markup.add(types.InlineKeyboardButton("🛡️ Admin panel", callback_data="btn_admin_panel"))
     markup.add(btn_new, btn_browse)
     markup.add(btn_my, btn_help)
     return markup
@@ -402,16 +428,18 @@ def handle_start(message: types.Message):
         return
 
     phone = getattr(db_user, "phone_number", "") or ""
+    is_admin = _is_bot_admin(message.from_user, db_user=db_user)
     account_line = f"\nHisobingiz: 📱 <b>{html.escape(phone)}</b>" if phone else ""
+    role_line = "\n🛡️ <b>Maqom:</b> Administrator (pastda Admin panel tugmasi mavjud)" if is_admin else ""
     text = (
         f"Assalomu alaykum, <b>{user_name}</b>! 👋\n\n"
-        f"<b>Sherik Topish</b> rasmiy botiga xush kelibsiz.{account_line}\n\n"
+        f"<b>Sherik Topish</b> rasmiy botiga xush kelibsiz.{account_line}{role_line}\n\n"
         f"Pastdagi tugmalar orqali kerakli bo'limni tanlang:"
     )
     bot.send_message(
         chat_id=message.chat.id,
         text=text,
-        reply_markup=get_main_menu_keyboard()
+        reply_markup=get_main_menu_keyboard(is_admin=is_admin)
     )
 
 
@@ -512,7 +540,7 @@ def process_start_registration(message: types.Message, next_action=None, allow_s
         bot.send_message(
             message.chat.id,
             "Pastdagi tugmalar orqali kerakli bo'limni tanlang:",
-            reply_markup=get_main_menu_keyboard()
+            reply_markup=get_main_menu_keyboard(is_admin=_is_bot_admin(message.from_user, db_user=db_user))
         )
 
 
@@ -540,7 +568,10 @@ def handle_help(message: types.Message):
         "/listings — E'lonlarni ko'rish\n"
         "/help — Yordam"
     )
-    bot.send_message(message.chat.id, text, reply_markup=get_main_menu_keyboard())
+    markup = _get_menu_markup_for_user(message.from_user)
+    if _is_bot_admin(message.from_user) or "btn_admin_panel" in str(getattr(markup, "keyboard", "")):
+        text += "\n/admin — Admin boshqaruv paneli"
+    bot.send_message(message.chat.id, text, reply_markup=markup)
 
 
 def format_price_display(price, currency="USD"):
@@ -3009,18 +3040,19 @@ def handle_cancel(call: types.CallbackQuery):
     bot.clear_step_handler_by_chat_id(call.message.chat.id)
     if user_id in user_drafts:
         del user_drafts[user_id]
+    menu_markup = _get_menu_markup_for_user(call.from_user)
     try:
         bot.edit_message_text(
             chat_id=call.message.chat.id,
             message_id=call.message.message_id,
             text="📌 Asosiy menyu:",
-            reply_markup=get_main_menu_keyboard()
+            reply_markup=menu_markup
         )
     except Exception:
         bot.send_message(
             chat_id=call.message.chat.id,
             text="📌 Asosiy menyu:",
-            reply_markup=get_main_menu_keyboard()
+            reply_markup=menu_markup
         )
 
 
@@ -3038,6 +3070,689 @@ def handle_help_callback(call: types.CallbackQuery):
     bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id, text=text, reply_markup=markup)
 
 
+# ==================== ADMIN BOSHQARUV PANELI ====================
+
+def _require_bot_admin(update):
+    """Foydalanuvchining admin huquqini tekshiradi; ruxsatsiz bo'lsa ogohlantiradi."""
+    tg_user = getattr(update, "from_user", None)
+    chat_id = _get_update_chat_id(update)
+    if not tg_user or not is_allowed_user(tg_user):
+        if hasattr(update, "id"):
+            try:
+                bot.answer_callback_query(update.id, "⛔ Kirish cheklangan!", show_alert=True)
+            except Exception:
+                pass
+        elif chat_id:
+            bot.send_message(chat_id, "⛔ <b>Kirish cheklangan!</b>")
+        return None
+
+    try:
+        db_user = _get_or_create_bot_user(tg_user)
+    except PermissionError as auth_err:
+        if chat_id:
+            bot.send_message(chat_id, f"⛔ {html.escape(str(auth_err))}")
+        return None
+
+    if not _is_bot_admin(tg_user, db_user=db_user):
+        if hasattr(update, "id"):
+            try:
+                bot.answer_callback_query(update.id, "⛔ Bu bo'lim faqat administratorlar uchun.", show_alert=True)
+            except Exception:
+                pass
+        if chat_id:
+            bot.send_message(
+                chat_id,
+                "⛔ <b>Ruxsat yo'q!</b>\nBu bo'lim faqat administratorlar uchun.",
+                reply_markup=get_main_menu_keyboard(is_admin=False),
+            )
+        return None
+    return db_user
+
+
+def _build_admin_nav_markup():
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        types.InlineKeyboardButton("⏳ Kutilayotganlar", callback_data="adm_pending_0"),
+        types.InlineKeyboardButton("🛡 Admin panel", callback_data="btn_admin_panel"),
+    )
+    return markup
+
+
+def _render_admin_panel(chat_id, message_id=None):
+    _ensure_django()
+    from users.admin_service import get_admin_platform_stats
+
+    stats = get_admin_platform_stats()
+    open_reports = stats["new_reports"] + stats["in_review_reports"]
+    text = (
+        "🛡️ <b>Admin Boshqaruv Paneli</b>\n\n"
+        f"⏳ <b>Kutilayotgan e'lonlar:</b> {stats['pending_listings']} ta\n"
+        f"✅ <b>Faol e'lonlar:</b> {stats['active_listings']} ta\n"
+        f"🚩 <b>Ochiq shikoyatlar:</b> {open_reports} ta "
+        f"(yangi: {stats['new_reports']}, ko'rib chiqilmoqda: {stats['in_review_reports']})\n"
+        f"👥 <b>Foydalanuvchilar:</b> {stats['total_users']} ta "
+        f"(tasdiqlangan: {stats['verified_users']}, bloklangan: {stats['blocked_users']})\n\n"
+        "Kerakli bo'limni tanlang:"
+    )
+
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton(
+            f"⏳ Kutilayotgan e'lonlar ({stats['pending_listings']})",
+            callback_data="adm_pending_0",
+        ),
+        types.InlineKeyboardButton(
+            f"🚩 Shikoyatlar ({open_reports})",
+            callback_data="adm_reports_0",
+        ),
+        types.InlineKeyboardButton("👥 Foydalanuvchilar boshqaruvi", callback_data="adm_users"),
+        types.InlineKeyboardButton("📊 Batafsil statistika", callback_data="adm_stats"),
+        types.InlineKeyboardButton("🏠 Bosh menyu", callback_data="btn_back_to_menu"),
+    )
+
+    if message_id:
+        try:
+            bot.edit_message_text(chat_id=chat_id, message_id=message_id, text=text, reply_markup=markup)
+            return
+        except Exception:
+            pass
+    bot.send_message(chat_id=chat_id, text=text, reply_markup=markup)
+
+
+@bot.message_handler(commands=['admin'])
+def handle_admin_command(message: types.Message):
+    bot.clear_step_handler_by_chat_id(message.chat.id)
+    if not _require_bot_admin(message):
+        return
+    _render_admin_panel(message.chat.id)
+
+
+@bot.callback_query_handler(func=lambda call: call.data == "btn_admin_panel")
+def handle_admin_panel_callback(call: types.CallbackQuery):
+    bot.clear_step_handler_by_chat_id(call.message.chat.id)
+    if not _require_bot_admin(call):
+        return
+    _render_admin_panel(call.message.chat.id, message_id=call.message.message_id)
+
+
+@bot.callback_query_handler(func=lambda call: call.data == "adm_stats")
+def handle_admin_stats_callback(call: types.CallbackQuery):
+    bot.clear_step_handler_by_chat_id(call.message.chat.id)
+    if not _require_bot_admin(call):
+        return
+    _ensure_django()
+    from users.admin_service import get_admin_platform_stats
+
+    s = get_admin_platform_stats()
+    cities_lines = [
+        f"• {html.escape(c['city__name'] or 'Noma\'lum')}: <b>{c['count']}</b> ta"
+        for c in (s.get("listings_by_city") or [])[:5]
+    ]
+    cities_block = "\n".join(cities_lines) if cities_lines else "<i>Ma'lumot yo'q</i>"
+
+    text = (
+        "📊 <b>Platforma statistikasi</b>\n\n"
+        f"👥 Jami foydalanuvchilar: <b>{s['total_users']}</b>\n"
+        f"⭐ Tasdiqlangan (verified): <b>{s['verified_users']}</b>\n"
+        f"🚫 Bloklangan: <b>{s['blocked_users']}</b>\n\n"
+        f"✅ Faol e'lonlar: <b>{s['active_listings']}</b>\n"
+        f"⏳ Kutilayotgan: <b>{s['pending_listings']}</b>\n"
+        f"❌ Rad etilgan: <b>{s['rejected_listings']}</b>\n"
+        f"🗑 O'chirilgan: <b>{s['deleted_listings']}</b>\n\n"
+        f"🚩 Yangi shikoyatlar: <b>{s['new_reports']}</b> | Ko'rilmoqda: <b>{s['in_review_reports']}</b>\n"
+        f"📈 Oxirgi 7 kun: +{s['last_7_days_users']} foydalanuvchi, +{s['last_7_days_listings']} e'lon\n\n"
+        f"🏙 <b>Shaharlar bo'yicha:</b>\n{cities_block}"
+    )
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        types.InlineKeyboardButton("🔄 Yangilash", callback_data="adm_stats"),
+        types.InlineKeyboardButton("🛡 Admin panel", callback_data="btn_admin_panel"),
+    )
+    try:
+        bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id, text=text, reply_markup=markup)
+    except Exception:
+        bot.send_message(call.message.chat.id, text, reply_markup=markup)
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("adm_pending_"))
+def handle_admin_pending_listings(call: types.CallbackQuery):
+    chat_id = call.message.chat.id
+    bot.clear_step_handler_by_chat_id(chat_id)
+    if not _require_bot_admin(call):
+        return
+
+    try:
+        offset = max(0, int(call.data.replace("adm_pending_", "")))
+    except ValueError:
+        offset = 0
+
+    _ensure_django()
+    from listings.models import Listing
+
+    qs = (
+        Listing.objects.filter(
+            deleted_at__isnull=True,
+            moderation_status=Listing.ModerationStatus.PENDING,
+        )
+        .select_related("city", "district", "author")
+        .order_by("-created_at")
+    )
+    total = qs.count()
+    items = list(qs[offset:offset + 5])
+
+    if total == 0:
+        markup = types.InlineKeyboardMarkup()
+        markup.add(types.InlineKeyboardButton("🛡 Admin panel", callback_data="btn_admin_panel"))
+        bot.send_message(chat_id, "✅ <b>Kutilayotgan e'lonlar hozircha yo'q!</b>", reply_markup=markup)
+        return
+
+    if not items:
+        markup = types.InlineKeyboardMarkup()
+        markup.add(
+            types.InlineKeyboardButton("⬅️ Boshiga qaytish", callback_data="adm_pending_0"),
+            types.InlineKeyboardButton("🛡 Admin panel", callback_data="btn_admin_panel"),
+        )
+        bot.send_message(chat_id, "📭 Boshqa kutilayotgan e'lonlar qolmadi.", reply_markup=markup)
+        return
+
+    bot.send_message(
+        chat_id,
+        f"⏳ <b>Kutilayotgan e'lonlar:</b> jami {total} ta ({offset + 1}-{offset + len(items)} ko'rsatilmoqda):",
+    )
+
+    for listing in items:
+        author = listing.author
+        author_name = html.escape(f"{author.first_name} {author.last_name or ''}".strip() or author.email)
+        author_phone = html.escape(author.phone_number or "Kiritilmagan")
+        author_tg = f" ({html.escape(author.telegram_username)})" if author.telegram_username else ""
+        verified_badge = " ⭐" if author.is_verified else ""
+        city_name = html.escape(listing.city.name if listing.city else "Noma'lum")
+        dist_name = f", {html.escape(listing.district.name)}" if listing.district else ""
+        price_disp = html.escape(format_price_display(listing.price, listing.currency))
+        type_disp = "🏠 Xonam bor" if listing.listing_type == "have_room" else "🔍 Xona kerak"
+
+        card = (
+            f"🆔 <b>E'lon #{listing.id}</b> — <b>{html.escape(listing.title)}</b>\n"
+            f"📌 {type_disp} | 💰 <b>{price_disp}</b>\n"
+            f"📍 {city_name}{dist_name}\n"
+            f"👤 <b>Muallif:</b> {author_name}{verified_badge}{author_tg}\n"
+            f"📞 <b>Tel:</b> {author_phone}\n"
+            f"📝 {html.escape((listing.description or '')[:220])}"
+        )
+        markup = types.InlineKeyboardMarkup(row_width=2)
+        markup.add(
+            types.InlineKeyboardButton("✅ Tasdiqlash", callback_data=f"adm_app_{listing.id}"),
+            types.InlineKeyboardButton("❌ Rad etish", callback_data=f"adm_rej_{listing.id}"),
+        )
+        extra_btns = [types.InlineKeyboardButton("🗑 O'chirish", callback_data=f"adm_del_{listing.id}")]
+        if not author.is_verified:
+            extra_btns.append(types.InlineKeyboardButton("⭐ Muallifga ishonch", callback_data=f"adm_u_ver_{author.id}"))
+        markup.add(*extra_btns)
+        bot.send_message(chat_id, card, reply_markup=markup)
+
+    nav = types.InlineKeyboardMarkup(row_width=2)
+    nav_btns = []
+    if offset > 0:
+        nav_btns.append(types.InlineKeyboardButton("⬅️ Oldingi", callback_data=f"adm_pending_{max(0, offset - 5)}"))
+    if offset + len(items) < total:
+        nav_btns.append(types.InlineKeyboardButton("➡️ Keyingi", callback_data=f"adm_pending_{offset + 5}"))
+    if nav_btns:
+        nav.add(*nav_btns)
+    nav.add(types.InlineKeyboardButton("🛡 Admin panel", callback_data="btn_admin_panel"))
+    bot.send_message(chat_id, "📌 Navigatsiya:", reply_markup=nav)
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("adm_app_"))
+def handle_admin_approve_listing(call: types.CallbackQuery):
+    chat_id = call.message.chat.id
+    db_admin = _require_bot_admin(call)
+    if not db_admin:
+        return
+
+    try:
+        lid = int(call.data.replace("adm_app_", ""))
+    except ValueError:
+        return
+
+    _ensure_django()
+    from users.admin_service import approve_listing_as_admin
+
+    listing, err = approve_listing_as_admin(db_admin, lid)
+    if err:
+        bot.send_message(chat_id, f"❌ {html.escape(err[0])}", reply_markup=_build_admin_nav_markup())
+        return
+
+    bot.send_message(
+        chat_id,
+        f"✅ <b>#{listing.id} raqamli e'lon tasdiqlandi!</b>\n"
+        f"Sarlavha: <b>{html.escape(listing.title)}</b>\n"
+        f"Muallifga Telegram xabari yuborildi (agar Telegram hisobi ulangan bo'lsa).",
+        reply_markup=_build_admin_nav_markup(),
+    )
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("adm_rej_"))
+def handle_admin_reject_prompt(call: types.CallbackQuery):
+    chat_id = call.message.chat.id
+    if not _require_bot_admin(call):
+        return
+
+    try:
+        lid = int(call.data.replace("adm_rej_", ""))
+    except ValueError:
+        return
+
+    markup = types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True)
+    markup.add(types.KeyboardButton("⏭️ Sababsiz rad etish"))
+    markup.add(types.KeyboardButton("❌ Bekor qilish"))
+
+    msg = bot.send_message(
+        chat_id,
+        f"❌ <b>#{lid} raqamli e'lonni rad etish sababini yozing:</b>\n"
+        "<i>(yoki «⏭️ Sababsiz rad etish» tugmasini bosing)</i>",
+        reply_markup=markup,
+    )
+    bot.register_next_step_handler(msg, process_admin_reject_reason, lid)
+
+
+def process_admin_reject_reason(message: types.Message, listing_id: int):
+    chat_id = message.chat.id
+    db_admin = _require_bot_admin(message)
+    if not db_admin:
+        return
+
+    text = (message.text or "").strip()
+    if text in ["❌ Bekor qilish", "/cancel"]:
+        bot.send_message(chat_id, "Bekor qilindi.", reply_markup=types.ReplyKeyboardRemove())
+        _render_admin_panel(chat_id)
+        return
+    if text.startswith('/admin'):
+        bot.send_message(chat_id, "Admin panel:", reply_markup=types.ReplyKeyboardRemove())
+        _render_admin_panel(chat_id)
+        return
+    if text.startswith('/start'):
+        bot.send_message(chat_id, "Asosiy menyu:", reply_markup=types.ReplyKeyboardRemove())
+        handle_start(message)
+        return
+
+    reason = "" if text == "⏭️ Sababsiz rad etish" else text
+    _ensure_django()
+    from users.admin_service import reject_listing_as_admin
+
+    listing, err = reject_listing_as_admin(db_admin, listing_id, reason=reason)
+    if err:
+        bot.send_message(chat_id, f"❌ {html.escape(err[0])}", reply_markup=types.ReplyKeyboardRemove())
+        _render_admin_panel(chat_id)
+        return
+
+    reason_disp = html.escape(reason) if reason else "Ko'rsatilmagan"
+    bot.send_message(
+        chat_id,
+        f"❌ <b>#{listing.id} raqamli e'lon rad etildi.</b>\nSabab: <i>{reason_disp}</i>",
+        reply_markup=types.ReplyKeyboardRemove(),
+    )
+    bot.send_message(chat_id, "📌 Admin amallari:", reply_markup=_build_admin_nav_markup())
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("adm_del_ok_"))
+def handle_admin_delete_execute(call: types.CallbackQuery):
+    chat_id = call.message.chat.id
+    db_admin = _require_bot_admin(call)
+    if not db_admin:
+        return
+
+    try:
+        lid = int(call.data.replace("adm_del_ok_", ""))
+    except ValueError:
+        return
+
+    _ensure_django()
+    from users.admin_service import delete_listing_as_admin
+
+    listing, err = delete_listing_as_admin(db_admin, lid)
+    if err:
+        bot.send_message(chat_id, f"❌ {html.escape(err[0])}", reply_markup=_build_admin_nav_markup())
+        return
+
+    bot.send_message(
+        chat_id,
+        f"🗑 <b>#{listing.id} raqamli e'lon o'chirildi (soft-delete).</b>",
+        reply_markup=_build_admin_nav_markup(),
+    )
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("adm_del_") and not call.data.startswith("adm_del_ok_"))
+def handle_admin_delete_confirm_prompt(call: types.CallbackQuery):
+    chat_id = call.message.chat.id
+    if not _require_bot_admin(call):
+        return
+
+    try:
+        lid = int(call.data.replace("adm_del_", ""))
+    except ValueError:
+        return
+
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        types.InlineKeyboardButton("✅ Ha, o'chirish", callback_data=f"adm_del_ok_{lid}"),
+        types.InlineKeyboardButton("❌ Bekor qilish", callback_data="btn_admin_panel"),
+    )
+    bot.send_message(
+        chat_id,
+        f"🗑 <b>#{lid} raqamli e'lonni rostdan ham o'chirmoqchimisiz?</b>",
+        reply_markup=markup,
+    )
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("adm_reports_"))
+def handle_admin_reports(call: types.CallbackQuery):
+    chat_id = call.message.chat.id
+    bot.clear_step_handler_by_chat_id(chat_id)
+    if not _require_bot_admin(call):
+        return
+
+    try:
+        offset = max(0, int(call.data.replace("adm_reports_", "")))
+    except ValueError:
+        offset = 0
+
+    _ensure_django()
+    from reports.models import Report
+
+    qs = (
+        Report.objects.filter(status__in=[Report.Status.NEW, Report.Status.IN_REVIEW])
+        .select_related("reporter", "reported_listing", "reported_user")
+        .order_by("-created_at")
+    )
+    total = qs.count()
+    items = list(qs[offset:offset + 5])
+
+    if total == 0:
+        markup = types.InlineKeyboardMarkup()
+        markup.add(types.InlineKeyboardButton("🛡 Admin panel", callback_data="btn_admin_panel"))
+        bot.send_message(chat_id, "✅ <b>Yangi yoki ko'rib chiqilayotgan shikoyatlar yo'q!</b>", reply_markup=markup)
+        return
+
+    bot.send_message(
+        chat_id,
+        f"🚩 <b>Ochiq shikoyatlar:</b> jami {total} ta ({offset + 1}-{offset + len(items)}):",
+    )
+
+    for rep in items:
+        reporter_name = html.escape(rep.reporter.full_name if rep.reporter else "Anonim")
+        if rep.reported_listing:
+            target_line = f"🏠 E'lon #{rep.reported_listing_id}: {html.escape(rep.reported_listing.title)}"
+        elif rep.reported_user:
+            target_line = f"👤 Foydalanuvchi #{rep.reported_user_id}: {html.escape(rep.reported_user.full_name)}"
+        else:
+            target_line = "Noma'lum obyekt"
+
+        text = (
+            f"🚩 <b>Shikoyat #{rep.id}</b> [{html.escape(rep.get_status_display())}]\n"
+            f"🎯 <b>Maqsad:</b> {target_line}\n"
+            f"🗣 <b>Yuboruvchi:</b> {reporter_name}\n"
+            f"📝 <b>Sabab:</b> {html.escape((rep.reason or '')[:250])}"
+        )
+        markup = types.InlineKeyboardMarkup(row_width=2)
+        status_btns = []
+        if rep.status == Report.Status.NEW:
+            status_btns.append(types.InlineKeyboardButton("🔍 Ko'rish", callback_data=f"adm_rep_st_{rep.id}_in_review"))
+        status_btns.append(types.InlineKeyboardButton("✅ Hal qilindi", callback_data=f"adm_rep_st_{rep.id}_resolved"))
+        status_btns.append(types.InlineKeyboardButton("🚫 Asossiz", callback_data=f"adm_rep_st_{rep.id}_dismissed"))
+        markup.add(*status_btns)
+
+        extra_btns = []
+        if rep.reported_listing_id and rep.reported_listing and rep.reported_listing.deleted_at is None:
+            extra_btns.append(types.InlineKeyboardButton("🗑 E'lonni o'chirish", callback_data=f"adm_del_{rep.reported_listing_id}"))
+        if rep.reported_user_id and rep.reported_user and rep.reported_user.is_active and not rep.reported_user.is_superuser:
+            extra_btns.append(types.InlineKeyboardButton("🚫 Userni bloklash", callback_data=f"adm_u_blk_{rep.reported_user_id}"))
+        if extra_btns:
+            markup.add(*extra_btns)
+
+        bot.send_message(chat_id, text, reply_markup=markup)
+
+    nav = types.InlineKeyboardMarkup(row_width=2)
+    nav_btns = []
+    if offset > 0:
+        nav_btns.append(types.InlineKeyboardButton("⬅️ Oldingi", callback_data=f"adm_reports_{max(0, offset - 5)}"))
+    if offset + len(items) < total:
+        nav_btns.append(types.InlineKeyboardButton("➡️ Keyingi", callback_data=f"adm_reports_{offset + 5}"))
+    if nav_btns:
+        nav.add(*nav_btns)
+    nav.add(types.InlineKeyboardButton("🛡 Admin panel", callback_data="btn_admin_panel"))
+    bot.send_message(chat_id, "📌 Shikoyatlar navigatsiyasi:", reply_markup=nav)
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("adm_rep_st_"))
+def handle_admin_report_status(call: types.CallbackQuery):
+    chat_id = call.message.chat.id
+    db_admin = _require_bot_admin(call)
+    if not db_admin:
+        return
+
+    rest = call.data.replace("adm_rep_st_", "", 1)
+    parts = rest.split("_", 1)
+    if len(parts) != 2:
+        return
+    try:
+        rid = int(parts[0])
+    except ValueError:
+        return
+    new_status = parts[1]
+
+    _ensure_django()
+    from users.admin_service import update_report_status_as_admin
+
+    report, err = update_report_status_as_admin(db_admin, rid, new_status=new_status)
+    if err:
+        bot.send_message(chat_id, f"❌ {html.escape(err[0])}", reply_markup=_build_admin_nav_markup())
+        return
+
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        types.InlineKeyboardButton("🚩 Shikoyatlar", callback_data="adm_reports_0"),
+        types.InlineKeyboardButton("🛡 Admin panel", callback_data="btn_admin_panel"),
+    )
+    bot.send_message(
+        chat_id,
+        f"✅ <b>Shikoyat #{report.id} holati yangilandi:</b> {html.escape(report.get_status_display())}",
+        reply_markup=markup,
+    )
+
+
+def _send_admin_users_list(chat_id, users_list, heading: str):
+    if not users_list:
+        markup = types.InlineKeyboardMarkup()
+        markup.add(types.InlineKeyboardButton("👥 Foydalanuvchilar", callback_data="adm_users"))
+        bot.send_message(chat_id, f"📭 <b>{html.escape(heading)}</b> — topilmadi.", reply_markup=markup)
+        return
+
+    bot.send_message(chat_id, f"👥 <b>{html.escape(heading)} ({len(users_list)} ta):</b>")
+    for u in users_list:
+        full_name = html.escape(u.full_name)
+        phone = html.escape(u.phone_number or "Kiritilmagan")
+        tg_un = html.escape(u.telegram_username or "-")
+        ver_text = "✅ Tasdiqlangan (ishonch belgisi)" if u.is_verified else "⏳ Oddiy foydalanuvchi"
+        act_text = "🟢 Faol" if u.is_active else "🚫 Bloklangan"
+        staff_badge = " | 🛡️ Staff" if (u.is_staff or u.is_superuser) else ""
+
+        card = (
+            f"🆔 <b>#{u.id}</b> — <b>{full_name}</b>{staff_badge}\n"
+            f"📧 {html.escape(u.email)}\n"
+            f"📞 {phone} | TG: {tg_un}\n"
+            f"📊 {ver_text} • {act_text}"
+        )
+        markup = types.InlineKeyboardMarkup(row_width=2)
+        ver_btn = types.InlineKeyboardButton(
+            "❎ Ishonchni olish" if u.is_verified else "⭐ Ishonch berish",
+            callback_data=f"adm_u_ver_{u.id}",
+        )
+        btns = [ver_btn]
+        if not u.is_superuser:
+            btns.append(
+                types.InlineKeyboardButton(
+                    "🔓 Blokdan chiqarish" if not u.is_active else "🚫 Bloklash",
+                    callback_data=f"adm_u_blk_{u.id}",
+                )
+            )
+        markup.add(*btns)
+        bot.send_message(chat_id, card, reply_markup=markup)
+
+    footer = types.InlineKeyboardMarkup(row_width=2)
+    footer.add(
+        types.InlineKeyboardButton("👥 Foydalanuvchilar", callback_data="adm_users"),
+        types.InlineKeyboardButton("🛡 Admin panel", callback_data="btn_admin_panel"),
+    )
+    bot.send_message(chat_id, "📌 Foydalanuvchilar bo'limi:", reply_markup=footer)
+
+
+@bot.callback_query_handler(func=lambda call: call.data == "adm_users")
+def handle_admin_users_menu(call: types.CallbackQuery):
+    chat_id = call.message.chat.id
+    bot.clear_step_handler_by_chat_id(chat_id)
+    if not _require_bot_admin(call):
+        return
+
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton("🔎 Qidirish (ism / @username / tel / ID)", callback_data="adm_u_find"),
+        types.InlineKeyboardButton("🆕 Oxirgi 5 foydalanuvchi", callback_data="adm_u_recent"),
+        types.InlineKeyboardButton("⏳ Ishonch belgisi yo'q foydalanuvchilar", callback_data="adm_u_unverified"),
+        types.InlineKeyboardButton("🛡 Admin panel", callback_data="btn_admin_panel"),
+    )
+    bot.send_message(chat_id, "👥 <b>Foydalanuvchilar boshqaruvi:</b>", reply_markup=markup)
+
+
+@bot.callback_query_handler(func=lambda call: call.data == "adm_u_recent")
+def handle_admin_recent_users(call: types.CallbackQuery):
+    chat_id = call.message.chat.id
+    if not _require_bot_admin(call):
+        return
+    _ensure_django()
+    from users.models import User
+
+    users_list = list(User.objects.order_by("-date_joined")[:5])
+    _send_admin_users_list(chat_id, users_list, "Oxirgi ro'yxatdan o'tganlar")
+
+
+@bot.callback_query_handler(func=lambda call: call.data == "adm_u_unverified")
+def handle_admin_unverified_users(call: types.CallbackQuery):
+    chat_id = call.message.chat.id
+    if not _require_bot_admin(call):
+        return
+    _ensure_django()
+    from users.models import User
+
+    users_list = list(User.objects.filter(is_verified=False, is_active=True).order_by("-date_joined")[:5])
+    _send_admin_users_list(chat_id, users_list, "Tasdiqlanmagan foydalanuvchilar")
+
+
+@bot.callback_query_handler(func=lambda call: call.data == "adm_u_find")
+def handle_admin_user_search_prompt(call: types.CallbackQuery):
+    chat_id = call.message.chat.id
+    if not _require_bot_admin(call):
+        return
+
+    markup = types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True)
+    markup.add(types.KeyboardButton("❌ Bekor qilish"))
+    msg = bot.send_message(
+        chat_id,
+        "🔎 Foydalanuvchini topish uchun ism, email, @username, telefon raqam yoki ID kiriting:",
+        reply_markup=markup,
+    )
+    bot.register_next_step_handler(msg, process_admin_user_search)
+
+
+def process_admin_user_search(message: types.Message):
+    chat_id = message.chat.id
+    if not _require_bot_admin(message):
+        return
+
+    query = (message.text or "").strip()
+    if query in ["❌ Bekor qilish", "/cancel", "/admin"]:
+        bot.send_message(chat_id, "Admin panel:", reply_markup=types.ReplyKeyboardRemove())
+        _render_admin_panel(chat_id)
+        return
+    if not query:
+        bot.send_message(chat_id, "❌ Qidiruv so'rovi bo'sh.", reply_markup=types.ReplyKeyboardRemove())
+        _render_admin_panel(chat_id)
+        return
+
+    _ensure_django()
+    from django.db.models import Q
+    from users.models import User
+
+    q_filter = (
+        Q(first_name__icontains=query)
+        | Q(last_name__icontains=query)
+        | Q(email__icontains=query)
+        | Q(phone_number__icontains=query)
+        | Q(telegram_username__icontains=query)
+    )
+    if query.isdigit():
+        q_filter |= Q(id=int(query))
+
+    users_list = list(User.objects.filter(q_filter).order_by("-date_joined")[:5])
+    bot.send_message(chat_id, f"🔎 Qidiruv natijasi: «{html.escape(query)}»", reply_markup=types.ReplyKeyboardRemove())
+    _send_admin_users_list(chat_id, users_list, f"«{query}» bo'yicha natijalar")
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("adm_u_ver_"))
+def handle_admin_user_verify(call: types.CallbackQuery):
+    chat_id = call.message.chat.id
+    db_admin = _require_bot_admin(call)
+    if not db_admin:
+        return
+
+    try:
+        uid = int(call.data.replace("adm_u_ver_", ""))
+    except ValueError:
+        return
+
+    _ensure_django()
+    from users.admin_service import toggle_user_verify_as_admin
+
+    target_user, err = toggle_user_verify_as_admin(db_admin, uid)
+    if err:
+        bot.send_message(chat_id, f"❌ {html.escape(err[0])}", reply_markup=_build_admin_nav_markup())
+        return
+
+    status_msg = "⭐ Ishonch belgisi BERILDI (verified)" if target_user.is_verified else "❎ Ishonch belgisi OLINDI"
+    bot.send_message(
+        chat_id,
+        f"✅ <b>{html.escape(target_user.full_name)}</b> (#{target_user.id}): {status_msg}.",
+        reply_markup=_build_admin_nav_markup(),
+    )
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("adm_u_blk_"))
+def handle_admin_user_block(call: types.CallbackQuery):
+    chat_id = call.message.chat.id
+    db_admin = _require_bot_admin(call)
+    if not db_admin:
+        return
+
+    try:
+        uid = int(call.data.replace("adm_u_blk_", ""))
+    except ValueError:
+        return
+
+    _ensure_django()
+    from users.admin_service import toggle_user_block_as_admin
+
+    target_user, err = toggle_user_block_as_admin(db_admin, uid)
+    if err:
+        bot.send_message(chat_id, f"❌ {html.escape(err[0])}", reply_markup=_build_admin_nav_markup())
+        return
+
+    status_msg = "🟢 BLOKDAN CHIQARILDI" if target_user.is_active else "🚫 BLOKLANDI"
+    bot.send_message(
+        chat_id,
+        f"✅ <b>{html.escape(target_user.full_name)}</b> (#{target_user.id}): {status_msg}.",
+        reply_markup=_build_admin_nav_markup(),
+    )
+
+
 @bot.message_handler(func=lambda message: True, content_types=['text', 'photo', 'video', 'document', 'audio', 'voice', 'location', 'contact', 'sticker'])
 def handle_fallback_message(message: types.Message):
     """Faol qadamdan tashqari oddiy xabarlar uchun asosiy menyuni ko'rsatish."""
@@ -3052,7 +3767,7 @@ def handle_fallback_message(message: types.Message):
     bot.send_message(
         chat_id=message.chat.id,
         text="📌 Bo'limni tanlash uchun pastdagi tugmalardan foydalaning yoki /new buyrug'i orqali e'lon joylang:",
-        reply_markup=get_main_menu_keyboard()
+        reply_markup=_get_menu_markup_for_user(message.from_user)
     )
 
 

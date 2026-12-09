@@ -141,8 +141,12 @@ class TelegramWebhookView(View):
                         bot.clear_step_handler_by_chat_id(chat_id)
                 elif update.callback_query and update.callback_query.message:
                     chat_id = update.callback_query.message.chat.id
-                    # Asosiy menyu yoki bekor qilish bosilganda qadamlarni tozalash
-                    if update.callback_query.data in ['cancel_action', 'btn_back_to_menu', 'btn_new_listing', 'btn_browse_listings', 'btn_my_listings', 'btn_help']:
+                    # Asosiy menyu, admin panel yoki bekor qilish bosilganda qadamlarni tozalash
+                    cb_data = update.callback_query.data or ''
+                    if (
+                        cb_data in ['cancel_action', 'btn_back_to_menu', 'btn_new_listing', 'btn_browse_listings', 'btn_my_listings', 'btn_help', 'btn_admin_panel']
+                        or cb_data.startswith('adm_')
+                    ):
                         bot.clear_step_handler_by_chat_id(chat_id)
 
                 bot.threaded = False

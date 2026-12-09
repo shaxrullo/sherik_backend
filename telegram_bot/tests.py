@@ -21,7 +21,8 @@ from rest_framework.test import APIClient
 import telebot
 
 from listings.models import Listing, ListingPhoto
-from users.models import User, City, District, AdminActionLog
+from reports.models import Report
+from users.models import User, City, District, AdminActionLog, AdminAction
 
 
 class TelegramWebhookSecretTokenTests(TestCase):
@@ -661,6 +662,179 @@ class TelegramBotORMHandlersTests(TestCase):
         self.assertEqual(db_user.phone_number, '')
         self.assertIn("ro'yxatdan o'tish", mock_send.call_args.kwargs['text'])
         self.assertEqual(mock_reg_step.call_count, 1)
+
+    def test_admin_menu_and_authorization_guard(self):
+        from telegram_bot import bot as tg_bot
+
+        regular_uid = 80808080
+        admin_uid = 90909090
+        User.objects.create_user(
+            email=f'tg_{regular_uid}@sherik.uz',
+            password='StrongPassword123!',
+            first_name='OddiyUser',
+            is_staff=False,
+            is_active=True,
+        )
+        User.objects.create_user(
+            email=f'tg_{admin_uid}@sherik.uz',
+            password='StrongPassword123!',
+            first_name='AdminUser',
+            is_staff=True,
+            is_active=True,
+        )
+
+        pending = Listing.objects.create(
+            author=User.objects.get(email=f'tg_{regular_uid}@sherik.uz'),
+            title='Kutilayotgan test eloni',
+            description='Tavsif kutilmoqda',
+            listing_type='have_room',
+            city=self.city,
+            price=150,
+            moderation_status=Listing.ModerationStatus.PENDING,
+        )
+
+        reg_tg = self._make_tg_user(regular_uid, first_name='OddiyUser', username='oddiy_user')
+        admin_tg = self._make_tg_user(admin_uid, first_name='AdminUser', username='admin_user')
+
+        with patch.object(tg_bot.bot, 'set_chat_menu_button'), \
+             patch.object(tg_bot.bot, 'send_message') as mock_reg_start:
+            tg_bot.handle_start(SimpleNamespace(chat=SimpleNamespace(id=regular_uid), from_user=reg_tg, text='/start'))
+        reg_callbacks = {b.callback_data for row in mock_reg_start.call_args.kwargs['reply_markup'].keyboard for b in row if b.callback_data}
+        self.assertNotIn('btn_admin_panel', reg_callbacks)
+
+        with patch.object(tg_bot.bot, 'set_chat_menu_button'), \
+             patch.object(tg_bot.bot, 'send_message') as mock_adm_start:
+            tg_bot.handle_start(SimpleNamespace(chat=SimpleNamespace(id=admin_uid), from_user=admin_tg, text='/start'))
+        adm_callbacks = {b.callback_data for row in mock_adm_start.call_args.kwargs['reply_markup'].keyboard for b in row if b.callback_data}
+        self.assertIn('btn_admin_panel', adm_callbacks)
+
+        with patch.object(tg_bot.bot, 'answer_callback_query') as mock_ans, \
+             patch.object(tg_bot.bot, 'send_message') as mock_deny:
+            tg_bot.handle_admin_approve_listing(self._make_call(reg_tg, f'adm_app_{pending.id}'))
+
+        pending.refresh_from_db()
+        self.assertEqual(pending.moderation_status, Listing.ModerationStatus.PENDING)
+        self.assertEqual(mock_ans.call_count, 1)
+        self.assertIn("Ruxsat yo'q", mock_deny.call_args.args[1])
+
+    def test_admin_approve_and_reject_pending_listings_via_bot(self):
+        from telegram_bot import bot as tg_bot
+
+        author_uid = 81818181
+        admin_uid = 91919191
+        author = User.objects.create_user(
+            email=f'tg_{author_uid}@sherik.uz',
+            password='StrongPassword123!',
+            first_name='Muallif',
+            phone_number='+998901234000',
+            is_active=True,
+        )
+        admin_user = User.objects.create_user(
+            email=f'tg_{admin_uid}@sherik.uz',
+            password='StrongPassword123!',
+            first_name='Moderator',
+            is_staff=True,
+            is_active=True,
+        )
+        l1 = Listing.objects.create(
+            author=author,
+            title='Tasdiqlanadigan elon',
+            description='Tavsif 1',
+            listing_type='have_room',
+            city=self.city,
+            price=200,
+            moderation_status=Listing.ModerationStatus.PENDING,
+        )
+        l2 = Listing.objects.create(
+            author=author,
+            title='Rad etiladigan elon',
+            description='Tavsif 2',
+            listing_type='need_room',
+            city=self.city,
+            price=120,
+            moderation_status=Listing.ModerationStatus.PENDING,
+        )
+        admin_tg = self._make_tg_user(admin_uid, first_name='Moderator', username='mod_bot')
+
+        with patch.object(tg_bot.bot, 'send_message') as mock_list:
+            tg_bot.handle_admin_pending_listings(self._make_call(admin_tg, 'adm_pending_0'))
+        list_text = "\n".join(str(c.kwargs.get('text') if 'text' in c.kwargs else c.args[1]) for c in mock_list.call_args_list)
+        self.assertIn('Tasdiqlanadigan elon', list_text)
+        self.assertIn('Rad etiladigan elon', list_text)
+
+        with patch('users.admin_service.notify_listing_approved') as mock_notify_app, \
+             patch.object(tg_bot.bot, 'send_message') as mock_app_msg:
+            tg_bot.handle_admin_approve_listing(self._make_call(admin_tg, f'adm_app_{l1.id}'))
+
+        l1.refresh_from_db()
+        self.assertEqual(l1.moderation_status, Listing.ModerationStatus.APPROVED)
+        self.assertIsNotNone(l1.moderated_at)
+        self.assertTrue(AdminAction.objects.filter(admin=admin_user, action=AdminAction.ActionType.APPROVE, target_id=l1.id).exists())
+        mock_notify_app.assert_called_once_with(l1)
+        self.assertIn('tasdiqlandi', mock_app_msg.call_args.args[1])
+
+        with patch('users.admin_service.notify_listing_rejected') as mock_notify_rej, \
+             patch.object(tg_bot.bot, 'send_message') as mock_rej_msg:
+            tg_bot.process_admin_reject_reason(
+                SimpleNamespace(chat=SimpleNamespace(id=admin_uid), from_user=admin_tg, text="Sifatsiz rasm"),
+                l2.id,
+            )
+
+        l2.refresh_from_db()
+        self.assertEqual(l2.moderation_status, Listing.ModerationStatus.REJECTED)
+        self.assertEqual(l2.rejection_reason, "Sifatsiz rasm")
+        self.assertTrue(AdminAction.objects.filter(admin=admin_user, action=AdminAction.ActionType.REJECT, target_id=l2.id, reason="Sifatsiz rasm").exists())
+        mock_notify_rej.assert_called_once_with(l2, "Sifatsiz rasm")
+        self.assertIn('rad etildi', mock_rej_msg.call_args_list[0].args[1])
+
+    def test_admin_reports_and_user_verify_block_via_bot(self):
+        from telegram_bot import bot as tg_bot
+
+        target_uid = 82828282
+        admin_uid = 92929292
+        target_user = User.objects.create_user(
+            email=f'tg_{target_uid}@sherik.uz',
+            password='StrongPassword123!',
+            first_name='NishonUser',
+            is_verified=False,
+            is_active=True,
+        )
+        admin_user = User.objects.create_user(
+            email=f'tg_{admin_uid}@sherik.uz',
+            password='StrongPassword123!',
+            first_name='SuperMod',
+            is_staff=True,
+            is_active=True,
+        )
+        rep = Report.objects.create(
+            reporter=admin_user,
+            reported_user=target_user,
+            reason='Shubhali xatti-harakat',
+            status=Report.Status.NEW,
+        )
+        admin_tg = self._make_tg_user(admin_uid, first_name='SuperMod', username='supermod_bot')
+
+        with patch.object(tg_bot.bot, 'send_message') as mock_rep_list:
+            tg_bot.handle_admin_reports(self._make_call(admin_tg, 'adm_reports_0'))
+        rep_text = "\n".join(str(c.kwargs.get('text') if 'text' in c.kwargs else c.args[1]) for c in mock_rep_list.call_args_list)
+        self.assertIn('Shubhali xatti-harakat', rep_text)
+
+        with patch('users.admin_service.notify_user_blocked') as mock_notify_blk, \
+             patch.object(tg_bot.bot, 'send_message'):
+            tg_bot.handle_admin_report_status(self._make_call(admin_tg, f'adm_rep_st_{rep.id}_resolved'))
+            tg_bot.handle_admin_user_verify(self._make_call(admin_tg, f'adm_u_ver_{target_user.id}'))
+            tg_bot.handle_admin_user_block(self._make_call(admin_tg, f'adm_u_blk_{target_user.id}'))
+
+        mock_notify_blk.assert_called_once_with(target_user)
+
+        rep.refresh_from_db()
+        target_user.refresh_from_db()
+        self.assertEqual(rep.status, Report.Status.RESOLVED)
+        self.assertTrue(target_user.is_verified)
+        self.assertFalse(target_user.is_active)
+        self.assertTrue(AdminAction.objects.filter(admin=admin_user, action=AdminAction.ActionType.REPORT_STATUS, target_id=rep.id).exists())
+        self.assertTrue(AdminAction.objects.filter(admin=admin_user, action=AdminAction.ActionType.VERIFY, target_id=target_user.id).exists())
+        self.assertTrue(AdminAction.objects.filter(admin=admin_user, action=AdminAction.ActionType.BLOCK, target_id=target_user.id).exists())
 
     def test_bot_module_has_no_requests_calls(self):
         base_dir = Path(__file__).resolve().parent
