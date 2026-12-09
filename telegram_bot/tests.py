@@ -518,9 +518,76 @@ class TelegramBotORMHandlersTests(TestCase):
         self.assertNotIn('Mening bot elonim', after_texts)
         self.assertIn('mavjud emas', after_texts)
 
+    def test_start_unregistered_prompts_phone_and_contact_saves_and_shows_menu(self):
+        from telegram_bot import bot as tg_bot
+
+        uid = 60606060
+        tg_user = self._make_tg_user(uid, first_name='Jasur', username='jasur_reg')
+        start_msg = SimpleNamespace(
+            chat=SimpleNamespace(id=uid),
+            from_user=tg_user,
+            text='/start',
+        )
+
+        with patch.object(tg_bot.bot, 'set_chat_menu_button'), \
+             patch.object(tg_bot.bot, 'register_next_step_handler') as mock_reg_step, \
+             patch.object(tg_bot.bot, 'send_message', return_value=SimpleNamespace(message_id=70)) as mock_send:
+            tg_bot.handle_start(start_msg)
+
+        prompt_text = mock_send.call_args.kwargs['text']
+        self.assertIn("ro'yxatdan o'ting", prompt_text)
+        self.assertEqual(mock_reg_step.call_count, 1)
+
+        contact_msg = SimpleNamespace(
+            chat=SimpleNamespace(id=uid),
+            from_user=tg_user,
+            contact=SimpleNamespace(phone_number='998901234567'),
+            text=None,
+        )
+        with patch.object(tg_bot.bot, 'send_message') as mock_after_reg:
+            tg_bot.process_start_registration(contact_msg)
+
+        db_user = User.objects.get(email=f'tg_{uid}@sherik.uz')
+        self.assertEqual(db_user.phone_number, '+998901234567')
+        self.assertIn('Tabriklaymiz', mock_after_reg.call_args_list[0].args[1])
+
+        with patch.object(tg_bot.bot, 'set_chat_menu_button'), \
+             patch.object(tg_bot.bot, 'send_message') as mock_registered_start:
+            tg_bot.handle_start(start_msg)
+
+        self.assertIn('Hisobingiz:', mock_registered_start.call_args.kwargs['text'])
+        self.assertIn('+998901234567', mock_registered_start.call_args.kwargs['text'])
+
+    def test_register_command_resets_phone_and_prompts_registration(self):
+        from telegram_bot import bot as tg_bot
+
+        uid = 70707070
+        db_user = User.objects.create_user(
+            email=f'tg_{uid}@sherik.uz',
+            password='StrongPassword123!',
+            first_name='Olim',
+            phone_number='+998909876543',
+            is_active=True,
+        )
+        tg_user = self._make_tg_user(uid, first_name='Olim', username='olim_reg')
+        reg_msg = SimpleNamespace(
+            chat=SimpleNamespace(id=uid),
+            from_user=tg_user,
+            text='/register',
+        )
+        with patch.object(tg_bot.bot, 'register_next_step_handler') as mock_reg_step, \
+             patch.object(tg_bot.bot, 'send_message', return_value=SimpleNamespace(message_id=71)) as mock_send:
+            tg_bot.handle_restart_registration(reg_msg)
+
+        db_user.refresh_from_db()
+        self.assertEqual(db_user.phone_number, '')
+        self.assertIn("ro'yxatdan o'tish", mock_send.call_args.kwargs['text'])
+        self.assertEqual(mock_reg_step.call_count, 1)
+
     def test_bot_module_has_no_requests_calls(self):
         base_dir = Path(__file__).resolve().parent
         for fname in ('bot.py', 'views.py'):
             content = (base_dir / fname).read_text(encoding='utf-8')
             self.assertNotIn('import requests', content, f"{fname} ichida requests import qolgan")
+            self.assertIsNone(re.search(r'\brequests\.', content), f"{fname} ichida requests.* chaqiruvi qolgan")
             self.assertIsNone(re.search(r'\brequests\.', content), f"{fname} ichida requests.* chaqiruvi qolgan")

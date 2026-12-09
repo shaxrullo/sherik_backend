@@ -324,6 +324,13 @@ def is_allowed_user(user):
     return uname == test_id
 
 
+def _build_registration_keyboard():
+    reg_markup = types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True)
+    reg_markup.add(types.KeyboardButton("📱 Telefon raqamimni yuborish", request_contact=True))
+    reg_markup.add(types.KeyboardButton("⏭️ Keyinroq kiritish"))
+    return reg_markup
+
+
 @bot.message_handler(commands=['start', 'menu'])
 def handle_start(message: types.Message):
     bot.clear_step_handler_by_chat_id(message.chat.id)
@@ -349,16 +356,145 @@ def handle_start(message: types.Message):
         pass
 
     user_name = html.escape(message.from_user.first_name or "Foydalanuvchi")
+    try:
+        db_user = _get_or_create_bot_user(message.from_user)
+    except PermissionError as auth_err:
+        bot.send_message(
+            chat_id=message.chat.id,
+            text=f"⛔ <b>Kirish cheklangan!</b>\n\n{html.escape(str(auth_err))}",
+            reply_markup=types.ReplyKeyboardRemove()
+        )
+        return
+
+    phone = getattr(db_user, "phone_number", "") or ""
+    if not phone:
+        text = (
+            f"Assalomu alaykum, <b>{user_name}</b>! 👋\n\n"
+            f"<b>Sherik Topish</b> rasmiy botiga xush kelibsiz!\n\n"
+            f"Xizmatdan to'liq foydalanish, e'lonlar joylashtirish va Ilovadan foydalanish uchun, iltimos, <b>ro'yxatdan o'ting</b>.\n\n"
+            f"Buning uchun pastdagi <b>«📱 Telefon raqamimni yuborish»</b> tugmasini bosing:"
+        )
+        msg = bot.send_message(
+            chat_id=message.chat.id,
+            text=text,
+            reply_markup=_build_registration_keyboard()
+        )
+        bot.register_next_step_handler(msg, process_start_registration)
+        return
+
     text = (
         f"Assalomu alaykum, <b>{user_name}</b>! 👋\n\n"
-        f"<b>Sherik Topish</b> rasmiy botiga xush kelibsiz.\n\n"
-        f"Bu yerda to'g'ridan-to'g'ri bot ichida e'lon joylashingiz, e'lonlarni ko'rishingiz "
-        f"yoki <b>«🚀 Ilovani ochish»</b> tugmasi orqali Mini Ilovadan foydalanishingiz mumkin.\n\n"
-        f"Pastdagi tugmalardan kerakli bo'limni tanlang:"
+        f"<b>Sherik Topish</b> rasmiy botiga xush kelibsiz.\n"
+        f"Hisobingiz: 📱 <b>{html.escape(phone)}</b>\n\n"
+        f"Pastdagi tugmalar orqali kerakli bo'limni tanlang:"
     )
     bot.send_message(
         chat_id=message.chat.id,
         text=text,
+        reply_markup=get_main_menu_keyboard()
+    )
+
+
+@bot.message_handler(commands=['restart', 'register'])
+def handle_restart_registration(message: types.Message):
+    bot.clear_step_handler_by_chat_id(message.chat.id)
+    if not is_allowed_user(message.from_user):
+        bot.send_message(
+            chat_id=message.chat.id,
+            text="⛔ <b>Kirish cheklangan!</b>\n\nKechirasiz, bot hozirda yopiq test rejimida.",
+            reply_markup=types.ReplyKeyboardRemove()
+        )
+        return
+
+    try:
+        _get_or_create_bot_user(message.from_user, reset_phone=True)
+    except PermissionError as auth_err:
+        bot.send_message(
+            chat_id=message.chat.id,
+            text=f"⛔ <b>Kirish cheklangan!</b>\n\n{html.escape(str(auth_err))}",
+            reply_markup=types.ReplyKeyboardRemove()
+        )
+        return
+
+    user_name = html.escape(message.from_user.first_name or "Foydalanuvchi")
+    text = (
+        f"Assalomu alaykum, <b>{user_name}</b>! 👋\n\n"
+        f"<b>Sherik Topish</b> botida ro'yxatdan o'tish:\n\n"
+        f"Iltimos, pastdagi <b>«📱 Telefon raqamimni yuborish»</b> tugmasini bosing:"
+    )
+    msg = bot.send_message(chat_id=message.chat.id, text=text, reply_markup=_build_registration_keyboard())
+    bot.register_next_step_handler(msg, process_start_registration)
+
+
+def process_start_registration(message: types.Message):
+    user_name = html.escape(message.from_user.first_name or "Foydalanuvchi")
+    phone = None
+
+    if message.contact:
+        phone = message.contact.phone_number or ""
+        if phone and not phone.startswith("+"):
+            phone = "+" + phone
+    elif message.text:
+        text = message.text.strip()
+        if text.startswith('/start') or text.startswith('/menu'):
+            handle_start(message)
+            return
+        if text.startswith('/new'):
+            bot.send_message(message.chat.id, "Yangi e'lon yaratish:", reply_markup=types.ReplyKeyboardRemove())
+            start_new_listing(message)
+            return
+        if text.startswith('/listings'):
+            bot.send_message(message.chat.id, "E'lonlar:", reply_markup=types.ReplyKeyboardRemove())
+            handle_browse_listings(message)
+            return
+        if text.startswith('/help'):
+            handle_help(message)
+            return
+        if text in ["⏭️ Keyinroq kiritish", "/skip"]:
+            bot.send_message(
+                message.chat.id,
+                "Tushunarli. Asosiy menyu:",
+                reply_markup=types.ReplyKeyboardRemove()
+            )
+            bot.send_message(
+                message.chat.id,
+                "Pastdagi tugmalar orqali kerakli bo'limni tanlang:",
+                reply_markup=get_main_menu_keyboard()
+            )
+            return
+        raw = "".join(c for c in text if c.isdigit() or c == "+")
+        if len(raw) >= 9:
+            phone = raw if raw.startswith("+") else "+" + raw
+
+    if not phone:
+        msg = bot.send_message(
+            message.chat.id,
+            "❌ Iltimos, ro'yxatdan o'tish uchun pastdagi <b>«📱 Telefon raqamimni yuborish»</b> tugmasini bosing yoki raqamingizni to'liq yozing (+998901234567):",
+            reply_markup=_build_registration_keyboard()
+        )
+        bot.register_next_step_handler(msg, process_start_registration)
+        return
+
+    try:
+        _get_or_create_bot_user(message.from_user, phone_number=phone)
+    except PermissionError as auth_err:
+        bot.send_message(
+            message.chat.id,
+            f"⛔ {html.escape(str(auth_err))}",
+            reply_markup=types.ReplyKeyboardRemove()
+        )
+        return
+
+    bot.send_message(
+        message.chat.id,
+        f"✅ <b>Tabriklaymiz, {user_name}!</b>\n"
+        f"Telefon raqamingiz tasdiqlandi va siz muvaffaqiyatli ro'yxatdan o'tdingiz! 🎉\n\n"
+        f"Endi bemalol e'lonlar joylashtirishingiz va Ilovadan foydalanishingiz mumkin.",
+        reply_markup=types.ReplyKeyboardRemove()
+    )
+    bot.send_message(
+        message.chat.id,
+        "Pastdagi tugmalar orqali kerakli bo'limni tanlang:",
         reply_markup=get_main_menu_keyboard()
     )
 
@@ -382,6 +518,7 @@ def handle_help(message: types.Message):
         "• <b>🚀 Ilovani ochish</b> — Mini Ilovani Telegram ichida ochish.\n\n"
         "Buyruqlar:\n"
         "/start — Bosh menyu\n"
+        "/register — Telefon raqam bilan ro'yxatdan o'tish\n"
         "/new — Yangi e'lon berish\n"
         "/listings — E'lonlarni ko'rish\n"
         "/help — Yordam"
