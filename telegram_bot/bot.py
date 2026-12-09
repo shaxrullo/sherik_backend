@@ -286,6 +286,11 @@ def _is_bot_admin(tg_user, db_user=None) -> bool:
         uid = str(getattr(tg_user, "id", "") or "").strip()
         if uid and uid == admin_tg_id:
             return True
+    admin_username = (os.environ.get("TELEGRAM_ADMIN_USERNAME", "id_441") or "").strip().lstrip("@").lower()
+    if admin_username and tg_user is not None:
+        uname = (getattr(tg_user, "username", "") or "").strip().lstrip("@").lower()
+        if uname and uname == admin_username:
+            return True
     return False
 
 
@@ -3184,8 +3189,9 @@ def handle_admin_stats_callback(call: types.CallbackQuery):
     from users.admin_service import get_admin_platform_stats
 
     s = get_admin_platform_stats()
+    default_city = "Noma'lum"
     cities_lines = [
-        f"• {html.escape(c['city__name'] or 'Noma\'lum')}: <b>{c['count']}</b> ta"
+        f"• {html.escape(c['city__name'] or default_city)}: <b>{c['count']}</b> ta"
         for c in (s.get("listings_by_city") or [])[:5]
     ]
     cities_block = "\n".join(cities_lines) if cities_lines else "<i>Ma'lumot yo'q</i>"

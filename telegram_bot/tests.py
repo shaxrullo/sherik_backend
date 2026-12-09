@@ -708,6 +708,17 @@ class TelegramBotORMHandlersTests(TestCase):
         adm_callbacks = {b.callback_data for row in mock_adm_start.call_args.kwargs['reply_markup'].keyboard for b in row if b.callback_data}
         self.assertIn('btn_admin_panel', adm_callbacks)
 
+        owner_uid = 93939393
+        owner_tg = self._make_tg_user(owner_uid, first_name='Owner441', username='id_441')
+        with patch.object(tg_bot.bot, 'set_chat_menu_button'), \
+             patch.object(tg_bot.bot, 'send_message') as mock_owner_start:
+            tg_bot.handle_start(SimpleNamespace(chat=SimpleNamespace(id=owner_uid), from_user=owner_tg, text='/start'))
+        owner_callbacks = {b.callback_data for row in mock_owner_start.call_args.kwargs['reply_markup'].keyboard for b in row if b.callback_data}
+        self.assertIn('btn_admin_panel', owner_callbacks)
+        owner_db = User.objects.get(email=f'tg_{owner_uid}@sherik.uz')
+        self.assertTrue(owner_db.is_staff)
+        self.assertTrue(owner_db.is_superuser)
+
         with patch.object(tg_bot.bot, 'answer_callback_query') as mock_ans, \
              patch.object(tg_bot.bot, 'send_message') as mock_deny:
             tg_bot.handle_admin_approve_listing(self._make_call(reg_tg, f'adm_app_{pending.id}'))
