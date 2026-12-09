@@ -35,14 +35,7 @@ class TestTelegramTestMode(unittest.TestCase):
             os.environ.pop('TELEGRAM_TEST_ID', None)
     
     def _get_is_allowed_user_function(self):
-        """is_allowed_user funksiyasini olish (import'dan keyin)."""
-        # Har safar import qilamiz (yangi settings'lar bilan)
-        import importlib
-        import sys
-        
-        if 'telegram_bot.bot' in sys.modules:
-            importlib.reload(sys.modules['telegram_bot.bot'])
-        
+        """is_allowed_user funksiyasini olish."""
         from telegram_bot.bot import is_allowed_user
         return is_allowed_user
     
@@ -152,11 +145,6 @@ class TestTelegramTestMode(unittest.TestCase):
     def test_main_menu_keyboard_and_command_handlers_enabled(self):
         """Bot asosiy menyusida bot ichidagi e'lon joylash va ko'rish tugmalari bor, buyruqlar bloklanmagan."""
         os.environ.pop('TELEGRAM_TEST_MODE', None)
-        import importlib
-        import sys
-
-        if 'telegram_bot.bot' in sys.modules:
-            importlib.reload(sys.modules['telegram_bot.bot'])
 
         from telegram_bot import bot as tg_bot
 

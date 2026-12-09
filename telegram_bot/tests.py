@@ -92,12 +92,13 @@ class TelegramWebhookSecretTokenTests(TestCase):
             }
         }
         
-        res = self.client.post(
-            self.webhook_url,
-            data=json.dumps(update_data),
-            content_type='application/json',
-            HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=self.valid_secret
-        )
+        with patch('telegram_bot.views.bot.process_new_updates'):
+            res = self.client.post(
+                self.webhook_url,
+                data=json.dumps(update_data),
+                content_type='application/json',
+                HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=self.valid_secret
+            )
         
         # 200 OK qaytarish kerak (xatoga qaytmasin)
         self.assertEqual(res.status_code, 200)
@@ -107,6 +108,9 @@ class TelegramWebhookRateLimitTests(TestCase):
     """Telegram webhook rate limiting testlari."""
     
     def setUp(self):
+        from telegram_bot import views as tg_views
+        cache.clear()
+        tg_views._SEEN_UPDATES_FALLBACK.clear()
         self.client = APIClient()
         self.webhook_url = reverse('telegram-webhook')
         self.valid_secret = os.environ.get('TELEGRAM_WEBHOOK_SECRET', 'sherik_secure_bot_token_2026_webhook')
@@ -131,24 +135,25 @@ class TelegramWebhookRateLimitTests(TestCase):
             }
         }
         
-        # Avval 60 ta so'rovni yuborish (ruxsat beriladi)
-        for i in range(60):
-            res = self.client.post(
+        with patch('telegram_bot.views.bot.process_new_updates'):
+            # Avval 60 ta so'rovni yuborish (ruxsat beriladi)
+            for i in range(60):
+                res = self.client.post(
+                    self.webhook_url,
+                    data=json.dumps(update_data),
+                    content_type='application/json',
+                    HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=self.valid_secret
+                )
+                # 200 OK bo'lishi kerak
+                self.assertEqual(res.status_code, 200, f"Request {i+1} qilmadi")
+            
+            # 61-chi so'rov rad etilishi kerak (429 Too Many Requests)
+            res_throttled = self.client.post(
                 self.webhook_url,
                 data=json.dumps(update_data),
                 content_type='application/json',
                 HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=self.valid_secret
             )
-            # 200 OK bo'lishi kerak
-            self.assertEqual(res.status_code, 200, f"Request {i+1} qilmadi")
-        
-        # 61-chi so'rov rad etilishi kerak (429 Too Many Requests)
-        res_throttled = self.client.post(
-            self.webhook_url,
-            data=json.dumps(update_data),
-            content_type='application/json',
-            HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=self.valid_secret
-        )
         
         self.assertEqual(res_throttled.status_code, 429)
         # Xatoning matnida "rate" bo'lishi kerak
@@ -236,7 +241,8 @@ class TelegramWebhookDeduplicationTests(TestCase):
         with patch('telegram_bot.views.cache.add', return_value=False), \
              patch('telegram_bot.views.cache.get', return_value=None), \
              patch.object(tg_bot.bot, 'set_chat_menu_button'), \
-             patch.object(tg_bot.bot, 'send_message') as mock_send:
+             patch.object(tg_bot.bot, 'register_next_step_handler'), \
+             patch.object(tg_bot.bot, 'send_message', return_value=SimpleNamespace(message_id=502)) as mock_send:
             res1 = self.client.post(
                 self.webhook_url,
                 data=json.dumps(start_update),
@@ -261,8 +267,8 @@ class TelegramBotORMHandlersTests(TestCase):
 
     def setUp(self):
         self.city, _ = City.objects.get_or_create(
-            id=1,
-            defaults={'name': 'Toshkent', 'slug': 'toshkent-bot'},
+            slug='toshkent-bot',
+            defaults={'name': 'Toshkent'},
         )
         self.district, _ = District.objects.get_or_create(
             city=self.city,
@@ -589,5 +595,4 @@ class TelegramBotORMHandlersTests(TestCase):
         for fname in ('bot.py', 'views.py'):
             content = (base_dir / fname).read_text(encoding='utf-8')
             self.assertNotIn('import requests', content, f"{fname} ichida requests import qolgan")
-            self.assertIsNone(re.search(r'\brequests\.', content), f"{fname} ichida requests.* chaqiruvi qolgan")
             self.assertIsNone(re.search(r'\brequests\.', content), f"{fname} ichida requests.* chaqiruvi qolgan")
