@@ -54,6 +54,7 @@ INSTALLED_APPS = [
     'favorites.apps.FavoritesConfig',
     'reports.apps.ReportsConfig',
     'matching.apps.MatchingConfig',
+    'telegram_bot',
 ]
 
 MIDDLEWARE = [
@@ -210,6 +211,8 @@ GOOGLE_CLIENT_ID = env('GOOGLE_CLIENT_ID', default='')
 
 # Telegram Bot Settings
 TELEGRAM_BOT_TOKEN = env('TELEGRAM_BOT_TOKEN', default='')
+TELEGRAM_WEBHOOK_URL = env('TELEGRAM_WEBHOOK_URL', default='https://sherik-backend.onrender.com/api/v1/telegram-webhook/')
+TELEGRAM_WEBHOOK_SECRET = env('TELEGRAM_WEBHOOK_SECRET', default='')
 
 # Admin URL path
 ADMIN_URL = env('ADMIN_URL', default='admin/').strip('/') + '/'

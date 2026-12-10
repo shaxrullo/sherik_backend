@@ -43,13 +43,15 @@ async def main():
 
     logger.info("🤖 @SheriktopishBot ishga tushdi!")
 
-    # Polling bilan ishlatish (eski webhooklarni tozalash)
-    try:
-        await bot.delete_webhook(drop_pending_updates=True)
-    except Exception as e:
-        logger.warning(f"Webhook tozalashda ogohlantirish: {e}")
-
-    await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+    # Webhook mode ishlatilmoqda. Polling o'chirilgan.
+    # Webhookni o'rnatish: python manage.py telegram_webhook_set https://sherik-backend.onrender.com/api/v1/telegram-webhook/
+    # Polling rejimiga qaytish uchun: python manage.py telegram_webhook_set --remove
+    # try:
+    #     await bot.delete_webhook(drop_pending_updates=True)
+    # except Exception as e:
+    #     logger.warning(f"Webhook tozalashda ogohlantirish: {e}")
+    # 
+    # await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
 
 
 if __name__ == "__main__":
