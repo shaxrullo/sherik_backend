@@ -20,7 +20,36 @@ environ.Env.read_env(os.path.join(BASE_DIR, '.env'))
 
 SECRET_KEY = env('SECRET_KEY')
 DEBUG = env('DEBUG')
-ALLOWED_HOSTS = env.list('ALLOWED_HOSTS')
+
+
+def _parse_allowed_hosts():
+    raw_hosts = env.list(
+        'ALLOWED_HOSTS',
+        default=['sherik-backend.onrender.com', 'localhost', '127.0.0.1', 'testserver']
+    )
+    hosts = []
+    for raw in raw_hosts:
+        host = str(raw).strip().strip('[]"\' ')
+        if '://' in host:
+            host = host.split('://', 1)[1]
+        host = host.split('/', 1)[0].strip()
+        if host and host != '*' and host not in hosts:
+            hosts.append(host)
+
+    # Render server hostname'ini avtomatik qo'shish (wildcard * siz)
+    render_host = os.environ.get('RENDER_EXTERNAL_HOSTNAME', '').strip()
+    if render_host and render_host not in hosts:
+        hosts.append(render_host)
+
+    if (os.environ.get('RENDER') or not DEBUG) and 'sherik-backend.onrender.com' not in hosts:
+        hosts.append('sherik-backend.onrender.com')
+
+    if not hosts:
+        hosts = ['sherik-backend.onrender.com', 'localhost', '127.0.0.1', 'testserver']
+    return hosts
+
+
+ALLOWED_HOSTS = _parse_allowed_hosts()
 CSRF_TRUSTED_ORIGINS = env.list(
     'CSRF_TRUSTED_ORIGINS',
     default=[

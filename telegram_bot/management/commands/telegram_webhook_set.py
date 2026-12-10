@@ -92,7 +92,10 @@ class Command(BaseCommand):
                 f"Webhook URL HTTPS bo'lishi shart: {webhook_url}"
             )
 
-        secret_token = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "").strip() or None
+        secret_token = os.environ.get(
+            "TELEGRAM_WEBHOOK_SECRET",
+            "sherik_secure_bot_token_2026_webhook",
+        ).strip() or None
 
         self.stdout.write(f"Webhook o'rnatilmoqda: {webhook_url}")
         bot.remove_webhook()
