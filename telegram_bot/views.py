@@ -19,7 +19,7 @@ from telegram_bot.throttles import TelegramWebhookThrottle, TelegramWebhookSecre
 logger = logging.getLogger(__name__)
 
 # Webhook xavfsizlik maxfiy kaliti
-TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "sherik_secure_bot_token_2026_webhook")
+TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "sherik_secure_bot_token_2026_webhook").strip()
 
 # Render bepul serverini doimo uyg'oq tutish (har 4 daqiqada ping)
 _keep_alive_started = False

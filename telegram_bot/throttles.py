@@ -105,7 +105,7 @@ class TelegramWebhookSecretTokenValidator:
     """
     
     def __init__(self):
-        self.secret_token = os.environ.get('TELEGRAM_WEBHOOK_SECRET', 'sherik_secure_bot_token_2026_webhook')
+        self.secret_token = os.environ.get('TELEGRAM_WEBHOOK_SECRET', 'sherik_secure_bot_token_2026_webhook').strip()
     
     def validate(self, request):
         """

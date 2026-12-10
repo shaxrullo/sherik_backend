@@ -33,3 +33,31 @@ try:
         print('>>> Auto-migration muvaffaqiyatli bajarildi! <<<', file=sys.stdout)
 except Exception as e:
     logging.exception('WSGI auto-migration error: %s', e)
+
+# Render muhitida webhook URL va TELEGRAM_WEBHOOK_SECRET ni avtomatik sinxronlashtirish
+# (Render Environment Variable o'zgarganda build.sh qayta ishlamasligi mumkin)
+if os.environ.get('RENDER') or os.environ.get('RENDER_EXTERNAL_HOSTNAME'):
+    import threading
+
+    def _sync_webhook_on_boot():
+        try:
+            from telegram_bot.config import get_bot_token
+            from telegram_bot.views import bot, TELEGRAM_WEBHOOK_SECRET
+
+            if not get_bot_token():
+                return
+            target_url = (
+                os.environ.get(
+                    'TELEGRAM_WEBHOOK_URL',
+                    'https://sherik-backend.onrender.com/api/v1/telegram-webhook/',
+                ).strip()
+            )
+            kwargs_wh = {'url': target_url, 'drop_pending_updates': False}
+            if TELEGRAM_WEBHOOK_SECRET:
+                kwargs_wh['secret_token'] = TELEGRAM_WEBHOOK_SECRET
+            bot.set_webhook(**kwargs_wh)
+            print('>>> Telegram webhook va secret_token muvaffaqiyatli sinxronlashtirildi <<<', file=sys.stdout)
+        except Exception as exc:
+            logging.warning('WSGI webhook sync ogohlantirish: %s', exc)
+
+    threading.Thread(target=_sync_webhook_on_boot, daemon=True).start()

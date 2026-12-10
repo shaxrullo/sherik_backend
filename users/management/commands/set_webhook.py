@@ -9,7 +9,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         token = get_bot_token()
-        secret_token = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "sherik_secure_bot_token_2026_webhook")
+        secret_token = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "sherik_secure_bot_token_2026_webhook").strip()
         webhook_url = "https://sherik-backend.onrender.com/api/v1/telegram-webhook/"
 
         if not token:
