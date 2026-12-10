@@ -26,7 +26,6 @@ CSRF_TRUSTED_ORIGINS = env.list(
     default=[
         'https://sherik-backend.onrender.com',
         'https://sherik-frontend.onrender.com',
-        'https://*.onrender.com',
         'http://localhost:3000',
         'http://127.0.0.1:3000',
     ]
